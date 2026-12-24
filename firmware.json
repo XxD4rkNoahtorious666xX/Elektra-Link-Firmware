@@ -1,0 +1,37 @@
+{
+    "schema": 1,
+    "repo": "XxD4rkNoahtorious666xX/Elektra-Link-Firmware",
+    "firmware": [
+        {
+            "id": "elink",
+            "name": "E-Link",
+            "version": "0.2.0",
+            "chip": "esp32",
+            "tag": "v0.2.0",
+            "baud": 460800,
+            "enabled": true,
+            "files": [
+                {
+                    "asset": "bootloader.bin",
+                    "offset": "0x1000",
+                    "sha256": "3D234A7471F67B013686DABD4DEE7C1FA915C9928463616A94BC9297ACF1ABF8"
+                },
+                {
+                    "asset": "partitions.bin",
+                    "offset": "0x8000",
+                    "sha256": "EE2679CAC5F7885CFF3349BB5EA9FB14FAC1A8FD2B65BA6A55AB4E9BC1E91A7E"
+                },
+                {
+                    "asset": "boot_app0.bin",
+                    "offset": "0xE000",
+                    "sha256": "148B959CBFF1C38AA8E1D5C0BA9D612C54997B945E56A63F41223EEF650653A1"
+                },
+                {
+                    "asset": "firmware.bin",
+                    "offset": "0x10000",
+                    "sha256": "F94C5D786A7A8FAB06AC5D10E33BF37711A6697636DC037559EA19CC410A17F0"
+                }
+            ]
+        }
+    ]
+}
