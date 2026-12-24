@@ -19,7 +19,7 @@
                 {
                     "asset": "partitions.bin",
                     "offset": "0x8000",
-                    "sha256": "148B959CBFF1C38AA8E1D5C0BA9D612C54997B945E56A63F41223EEF650653A1"
+                    "sha256": "F94C5D786A7A8FAB06AC5D10E33BF37711A6697636DC037559EA19CC410A17F0"
                 },
                 {
                     "asset": "boot_app0.bin",
