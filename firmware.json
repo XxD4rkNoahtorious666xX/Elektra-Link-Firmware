@@ -19,12 +19,12 @@
                 {
                     "asset": "partitions.bin",
                     "offset": "0x8000",
-                    "sha256": "EE2679CAC5F7885CFF3349BB5EA9FB14FAC1A8FD2B65BA6A55AB4E9BC1E91A7E"
+                    "sha256": "148B959CBFF1C38AA8E1D5C0BA9D612C54997B945E56A63F41223EEF650653A1"
                 },
                 {
                     "asset": "boot_app0.bin",
                     "offset": "0xE000",
-                    "sha256": "148B959CBFF1C38AA8E1D5C0BA9D612C54997B945E56A63F41223EEF650653A1"
+                    "sha256": "EE2679CAC5F7885CFF3349BB5EA9FB14FAC1A8FD2B65BA6A55AB4E9BC1E91A7E"
                 },
                 {
                     "asset": "firmware.bin",
