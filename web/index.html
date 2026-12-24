@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-Link · Elektra</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true">E<span>↗</span></span><div><strong>E-Link</strong><small> ELEKTRA</small></div></div>
+  <div class="connection"><span id="dot" class="dot"></span><span id="conn">Kobler til …</span></div>
+</header>
+<div class="layout">
+  <nav aria-label="Hovedmeny">
+    <button data-page="overview" class="active">Oversikt</button>
+    <button data-page="inputs">Innganger</button>
+    <button data-page="network">Nettverk</button>
+    <button data-page="system">System</button>
+    <div class="device"><span id="devname">E-Link</span><small id="devchip"></small></div>
+  </nav>
+  <main>
+    <div id="notice" role="status" hidden></div>
+    <section id="content" aria-live="off"><p>Laster konfigurasjon …</p></section>
+    <div id="savebar" hidden><span id="dirtytext">Ingen ulagrede endringer</span><div><button id="discard" class="secondary">Forkast</button><button id="save" class="primary">Lagre innstillinger</button></div></div>
+  </main>
+</div>
+</body>
+</html>
