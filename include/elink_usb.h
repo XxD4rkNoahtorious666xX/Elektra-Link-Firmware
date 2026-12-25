@@ -17,6 +17,54 @@ static void usbError(JsonDocument& out, const char* message) {
     out["error"] = message;
     usbReply(out);
 }
+// Serve compressed, firmware-embedded assets in bounded chunks. Hex avoids
+// additional dependencies and large allocations on small ESP32 variants.
+static void usbWeb(const JsonDocument& req, JsonDocument& out) {
+    String path = req["path"] | "";
+    String method = req["method"] | "";
+    if (cfg.adminEnabled && (!req["admin"].is<const char*>() ||
+        cfg.adminPassword != req["admin"].as<String>())) {
+        out["status"] = 401;
+        out["body"]["error"] = "Adminpassord mangler eller er feil.";
+        return;
+    }
+    if (method == "GET") {
+        const uint8_t* bytes = nullptr; size_t total = 0;
+        if (path == "/") { bytes = WEB_HTML; total = sizeof(WEB_HTML); }
+        else if (path == "/style.css") { bytes = WEB_CSS; total = sizeof(WEB_CSS); }
+        else if (path == "/app.js") { bytes = WEB_JS; total = sizeof(WEB_JS); }
+        if (bytes) {
+            size_t offset = req["offset"] | size_t(0);
+            if (offset > total) { out["status"] = 416; return; }
+            size_t n = (total-offset > 1024) ? 1024 : total-offset;
+            static const char hex[] = "0123456789abcdef";
+            String chunk;
+            if (!chunk.reserve(n*2)) { out["status"] = 503; return; }
+            for (size_t j=0; j<n; ++j) {
+                uint8_t b = pgm_read_byte(bytes+offset+j);
+                chunk += hex[b >> 4]; chunk += hex[b & 15];
+            }
+            out["status"] = 200; out["hex"] = chunk;
+            out["total"] = total; out["offset"] = offset;
+            return;
+        }
+    }
+    for (size_t j=0; j<apiRouteCount; ++j) {
+        const ApiRoute& r = apiRoutes[j];
+        if (path != r.path || !((method == "GET" && r.method == HTTP_GET) ||
+            (method == "POST" && r.method == HTTP_POST))) continue;
+        if (method == "POST" && req["write"].as<int>() != 1) {
+            out["status"] = 403; out["body"]["error"] = "Mangler E-Link forespørsel"; return;
+        }
+        UsbWebContext context{req["body"], out};
+        usbWebContext = &context;
+        r.handler();
+        usbWebContext = nullptr;
+        return;
+    }
+    out["status"] = 404; out["body"]["error"] = "Ikke funnet.";
+}
+
 static void usbProcess(const String& line) {
     if (!line.startsWith(USB_PREFIX)) return;
     JsonDocument req;
@@ -30,6 +78,7 @@ static void usbProcess(const String& line) {
     out["ok"] = true;
     if (op == "hello") {
         out["protocol"] = 1;
+        out["web"] = 1;
         out["product"] = "E-Link";
         out["version"] = VERSION;
         out["chip"] = CHIP;
@@ -38,6 +87,7 @@ static void usbProcess(const String& line) {
         usbReply(out);
         return;
     }
+    if (op == "web") { usbWeb(req, out); usbReply(out); return; }
     if (cfg.adminEnabled && (!req["admin"].is<const char*>() ||
         cfg.adminPassword != req["admin"].as<String>())) {
         usbError(out, "Adminpassord mangler eller er feil.");

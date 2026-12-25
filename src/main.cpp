@@ -219,7 +219,10 @@ void pollButtons() {
     }
 }
 
+#include "elink_web_transport.h"
+
 bool authorized(bool write=false) {
+    if(usbWebContext) return true;
     if(cfg.adminEnabled && !web.authenticate("admin",cfg.adminPassword.c_str())) {
         web.requestAuthentication(BASIC_AUTH,"E-Link");
         return false;
@@ -231,6 +234,11 @@ bool authorized(bool write=false) {
     return true;
 }
 void replyJson(int code,const JsonDocument& d) {
+    if(usbWebContext) {
+        usbWebContext->reply["status"]=code;
+        usbWebContext->reply["body"]=d.as<JsonVariantConst>();
+        return;
+    }
     String out; serializeJson(d,out);
     web.sendHeader("Cache-Control","no-store");
     web.send(code,"application/json; charset=utf-8",out);
@@ -238,6 +246,13 @@ void replyJson(int code,const JsonDocument& d) {
 void errorJson(int code,const String& error) {JsonDocument d;d["error"]=error;replyJson(code,d);}
 void okJson() {JsonDocument d;d["ok"]=true;replyJson(200,d);}
 bool body(JsonDocument& d) {
+    if(usbWebContext) {
+        auto data=usbWebContext->body;
+        if(data.isNull() || measureJson(data)>MAX_CONFIG+1024) {errorJson(413,"Ugyldig størrelse på forespørsel.");return false;}
+        d.set(data);
+        if(d.overflowed()) {errorJson(507,"For lite minne.");return false;}
+        return true;
+    }
     const String data=web.arg("plain");
     if(!data.length()||data.length()>MAX_CONFIG+1024) {errorJson(413,"Ugyldig størrelse på forespørsel.");return false;}
     if(deserializeJson(d,data)) {errorJson(400,"Ugyldig JSON.");return false;}
@@ -273,11 +288,11 @@ void routes() {
     });
     web.on("/style.css",HTTP_GET,[]{sendAsset(WEB_CSS,sizeof(WEB_CSS),"text/css; charset=utf-8");});
     web.on("/app.js",HTTP_GET,[]{sendAsset(WEB_JS,sizeof(WEB_JS),"application/javascript; charset=utf-8");});
-    web.on("/api/config",HTTP_GET,[]{
+    registerApi("/api/config",HTTP_GET,[]{
         if(!authorized())return;
         JsonDocument d;encodeSettings(cfg,d,false);replyJson(200,d);
     });
-    web.on("/api/config",HTTP_POST,[]{
+    registerApi("/api/config",HTTP_POST,[]{
         if(!authorized(true))return;
         JsonDocument d;if(!body(d))return;
         if(!d.is<JsonObject>()) {errorJson(400,"Forventet JSON-objekt.");return;}
@@ -304,7 +319,7 @@ void routes() {
         replyJson(200,out);
         if(reboot)scheduleRestart();
     });
-    web.on("/api/status",HTTP_GET,[]{
+    registerApi("/api/status",HTTP_GET,[]{
         if(!authorized())return;
         JsonDocument d;d["version"]=VERSION;d["chip"]=CHIP;d["name"]=cfg.name;
         d["hostname"]=cfg.hostname;d["ssid"]=cfg.ssid;
@@ -325,7 +340,7 @@ void routes() {
         for(size_t j=0;j<logSize;j++) lines.add(logs[(logStart+j)%LOG_COUNT]);
         replyJson(200,d);
     });
-    web.on("/api/test",HTTP_POST,[]{
+    registerApi("/api/test",HTTP_POST,[]{
         if(!authorized(true))return;
         JsonDocument d;if(!body(d))return;
         if(!d["index"].is<int>() || !d["event"].is<const char*>()) {errorJson(400,"Ugyldig test.");return;}
@@ -337,7 +352,7 @@ void routes() {
         if(!enqueue(event=="hold"?i.longPress:event=="release"?i.release:i.press,"Test / "+i.name,error)) {errorJson(503,error);return;}
         okJson();
     });
-    web.on("/api/reboot",HTTP_POST,[]{if(authorized(true)){okJson();scheduleRestart();}});
+    registerApi("/api/reboot",HTTP_POST,[]{if(authorized(true)){okJson();scheduleRestart();}});
     // OS captive-portal probes (Android, iOS, Windows, etc.) are HTTP
     // requests to external hosts. DNS points them to the AP, then redirect.
     // Never redirect LAN requests or unknown API calls.
