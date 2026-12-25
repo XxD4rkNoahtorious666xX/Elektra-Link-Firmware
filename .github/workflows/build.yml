@@ -239,7 +239,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: true
       - name: Download all firmware builds
         uses: actions/download-artifact@v4
         with:
@@ -272,6 +272,7 @@ jobs:
           sha256sum --check SHA256SUMS.txt
 
       - name: Create version tag and publish release
+        id: publish
         run: |
           # Do not publish an outdated commit if main advanced during this build.
           current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
@@ -296,6 +297,7 @@ jobs:
           if state="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
             if [ "$state" = "false" ]; then
               echo "Release $TAG already exists; not overwriting it."
+              echo "ready=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "An existing draft for $TAG must be reviewed before publishing." >&2
@@ -307,3 +309,159 @@ jobs:
             --verify-tag \
             --title "E-Link $TAG" \
             --generate-notes
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Download published full images and manifests
+        if: steps.publish.outputs.ready == 'true'
+        run: |
+          mkdir -p published-assets
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'elink-*-manifest.json' \
+            --pattern 'elink-*-full.bin' \
+            --dir published-assets
+
+      - name: Update firmware.json from verified release assets
+        if: steps.publish.outputs.ready == 'true'
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          version = os.environ["ELINK_VERSION"]
+          commit = os.environ["GITHUB_SHA"]
+          root = Path("published-assets")
+          path = Path("firmware.json")
+
+          if tag != f"v{version}":
+              raise SystemExit("Release tag and version do not match.")
+
+          if path.exists():
+              catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+              if not isinstance(catalog, dict) or catalog.get("schema") != 1:
+                  raise SystemExit("Unknown firmware.json schema; will not overwrite it.")
+              if str(catalog.get("repo", "")).lower() != repo.lower():
+                  raise SystemExit("Catalog repo differs from this repository.")
+              if not isinstance(catalog.get("firmware"), list):
+                  raise SystemExit("Catalog is missing firmware list.")
+          else:
+              catalog = {"schema": 1, "repo": repo, "firmware": []}
+
+          # Keep the existing classic ESP32 ID and use unique IDs for S3/C3.
+          # The chip strings match Elektra Firmware Flasher / esptool.
+          targets = (
+              ("esp32",    "esp32",   "elink",              {"elink", "elink-esp32"}),
+              ("esp32-s3", "esp32s3", "elink-esp32-s3",     {"elink", "elink-esp32-s3", "elink-esp32s3"}),
+              ("esp32-c3", "esp32c3", "elink-esp32-c3",     {"elink", "elink-esp32-c3", "elink-esp32c3"}),
+          )
+
+          def matches(entry, chip, ids):
+              return (
+                  isinstance(entry, dict)
+                  and entry.get("chip") == chip
+                  and entry.get("id") in ids
+              )
+
+          old_entries = catalog["firmware"]
+          if not all(isinstance(e, dict) for e in old_entries):
+              raise SystemExit("Invalid firmware catalog entry.")
+
+          # Preserve unrelated firmware products; replace the managed E-Link
+          # entries with one latest version per supported target.
+          retained = [
+              e for e in old_entries
+              if not any(matches(e, chip, ids) for _, chip, _, ids in targets)
+          ]
+          reserved_ids = {e.get("id") for e in retained}
+          updated = []
+
+          for target, chip, entry_id, ids in targets:
+              if entry_id in reserved_ids:
+                  raise SystemExit(f"Catalog ID conflict: {entry_id}")
+              manifest = json.loads(
+                  (root / f"elink-{target}-manifest.json").read_text(encoding="utf-8")
+              )
+              if (
+                  manifest.get("version") != version
+                  or manifest.get("tag") != tag
+                  or manifest.get("target") != target
+                  or manifest.get("chip") != chip
+                  or manifest.get("commit") != commit
+              ):
+                  raise SystemExit(f"Published manifest does not match {target}, {tag}, {commit}.")
+
+              install = manifest["install"]
+              asset = f"elink-{target}-full.bin"
+              if install.get("file") != asset or int(install["address"], 0) != 0:
+                  raise SystemExit(f"Wrong full image name or flash address for {target}.")
+
+              data = (root / asset).read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              if not data or len(data) != install["size"] or digest != install["sha256"].lower():
+                  raise SystemExit(f"Published SHA256/size mismatch: {asset}")
+
+              previous = next(
+                  (e for e in old_entries if matches(e, chip, ids) and e.get("id") == entry_id),
+                  next((e for e in old_entries if matches(e, chip, ids)), {})
+              )
+              baud = previous.get("baud", 460800)
+              enabled = previous.get("enabled", True)
+              name = previous.get("name", "E-Link")
+              if type(baud) is not int or baud not in (115200, 230400, 460800, 921600):
+                  raise SystemExit(f"Invalid baud for {entry_id}.")
+              if type(enabled) is not bool or not isinstance(name, str) or not name.strip():
+                  raise SystemExit(f"Invalid catalog settings for {entry_id}.")
+
+              entry = dict(previous)
+              for obsolete in ("asset", "offset", "sha256"):
+                  entry.pop(obsolete, None)
+              entry.update({
+                  "id": entry_id,
+                  "name": name,
+                  "version": version,
+                  "chip": chip,
+                  "tag": tag,
+                  "baud": baud,
+                  "enabled": enabled,
+                  "files": [{
+                      "asset": asset,
+                      "offset": "0x0",
+                      "sha256": digest,
+                      "size": len(data),
+                  }],
+              })
+              updated.append(entry)
+              print(f"{entry_id}: {tag}, {asset}, {len(data)} bytes, SHA256 verified")
+
+          catalog["firmware"] = retained + updated
+          path.write_text(
+              json.dumps(catalog, indent=4, ensure_ascii=False) + "\n",
+              encoding="utf-8"
+          )
+          PY
+
+      - name: Commit and push the updated firmware catalog
+        if: steps.publish.outputs.ready == 'true'
+        run: |
+          # A newer user push wins. Never overwrite main or force-push.
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [ "$current_main" != "$GITHUB_SHA" ]; then
+            echo "main advanced after publication; the next build will refresh the catalog."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add firmware.json
+          if git diff --cached --quiet; then
+            echo "Catalog is already up to date."
+            exit 0
+          fi
+
+          git commit -m "chore: update firmware catalog to $TAG"
+          git push origin HEAD:refs/heads/main
+
