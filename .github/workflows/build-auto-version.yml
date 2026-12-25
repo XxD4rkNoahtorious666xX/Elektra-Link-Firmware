@@ -1,0 +1,309 @@
+name: E-Link firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Versjonstype"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+
+# Prevent overlapping main-branch release builds.
+concurrency:
+  group: elink-firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Calculate release version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump || 'patch' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source = Path("src/main.cpp").read_text(encoding="utf-8")
+          match = re.search(r'\bVERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', source)
+          if not match:
+              raise SystemExit("Could not find VERSION in src/main.cpp")
+          baseline = tuple(map(int, match.group(1).split(".")))
+
+          def versions(args):
+              tags = subprocess.check_output(["git", "tag", *args], text=True).splitlines()
+              result = []
+              for tag in tags:
+                  m = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
+                  if m:
+                      result.append(tuple(map(int, m.groups())))
+              return result
+
+          existing = versions(["--list"])
+          latest = max(existing, default=None)
+          current = versions(["--points-at", "HEAD"])
+          bump = os.environ["BUMP"]
+          if bump not in ("patch", "minor", "major"):
+              raise SystemExit("Unsupported version bump")
+          publishing = (
+              os.environ.get("GITHUB_REF") == "refs/heads/main"
+              and os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+          )
+
+          if not publishing:
+              chosen = baseline
+          elif bump == "patch" and latest is not None and latest in current and latest >= baseline:
+              # A retry of the same tagged commit must not invent a new release.
+              chosen = latest
+          elif bump == "patch" and (latest is None or latest < baseline):
+              # First release, or source baseline higher than historical tags.
+              chosen = baseline
+          else:
+              major, minor, patch = max(baseline, latest or baseline)
+              chosen = {
+                  "patch": (major, minor, patch + 1),
+                  "minor": (major, minor + 1, 0),
+                  "major": (major + 1, 0, 0),
+              }[bump]
+
+          version = ".".join(map(str, chosen))
+          print("Firmware version:", version)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\ntag=v{version}\n")
+          PY
+
+  test:
+    name: Test button logic and web interface
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test C++ button logic
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Iinclude tests/button_test.cpp -o /tmp/button-test
+          /tmp/button-test
+      - name: Check JavaScript
+        run: node --check web/app.js
+
+  firmware:
+    name: Build ${{ matrix.target }}
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32-s3, esp32-c3]
+    env:
+      ELINK_VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Apply the same automatic version to firmware and manifest
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["ELINK_VERSION"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              raise SystemExit("Invalid computed version")
+          files = {
+              "src/main.cpp": r'(\bVERSION\s*=\s*")[0-9]+\.[0-9]+\.[0-9]+(")',
+              "scripts/full_image.py": r'("version"\s*:\s*")[0-9]+\.[0-9]+\.[0-9]+(")',
+          }
+          for filename, pattern in files.items():
+              path = Path(filename)
+              text, count = re.subn(
+                  pattern, lambda m: m.group(1) + version + m.group(2),
+                  path.read_text(encoding="utf-8")
+              )
+              if count != 1:
+                  raise SystemExit(f"Expected one version field in {filename}, found {count}")
+              path.write_text(text, encoding="utf-8")
+              print(f"{filename}: {version}")
+          PY
+
+      - name: Install PlatformIO
+        run: python -m pip install platformio==6.1.18
+
+      - name: Build firmware and full flash image
+        run: pio run -e "$TARGET" -t full
+
+      - name: Test settings validation (host)
+        if: matrix.target == 'esp32'
+        run: |
+          if [ -f tests/settings_test.cpp ]; then
+            g++ -std=c++11 -Wall -Wextra -DCONFIG_IDF_TARGET_ESP32=1 \
+              -Itests/host -Iinclude -I.pio/libdeps/esp32/ArduinoJson/src \
+              tests/settings_test.cpp src/settings.cpp -o /tmp/settings-test
+            /tmp/settings-test
+          fi
+
+      - name: Verify and prepare release assets
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          target = os.environ["TARGET"]
+          version = os.environ["ELINK_VERSION"]
+          build = Path(".pio/build") / target
+          out = Path("release-assets")
+          out.mkdir(exist_ok=True)
+
+          manifest = json.loads((build / "elink-manifest.json").read_text())
+          if manifest["version"] != version or manifest["target"] != target:
+              raise SystemExit("Manifest version/target does not match build.")
+
+          names = {
+              "install": f"elink-{target}-full.bin",
+              "application": f"elink-{target}-app.bin",
+          }
+          for section, name in names.items():
+              entry = manifest[section]
+              src = build / entry["file"]
+              data = src.read_bytes()
+              if not data or len(data) != entry["size"]:
+                  raise SystemExit(f"Invalid binary size: {src}")
+              if hashlib.sha256(data).hexdigest() != entry["sha256"].lower():
+                  raise SystemExit(f"SHA256 mismatch: {src}")
+              if section == "install" and int(entry["address"], 0) != 0:
+                  raise SystemExit("Full flash image must start at address 0x0.")
+              shutil.copyfile(src, out / name)
+              entry["file"] = name
+
+          manifest["tag"] = "v" + version
+          manifest["commit"] = os.environ.get("GITHUB_SHA", "")
+          manifest["images_note"] = "Source components merged into the full image."
+          (out / f"elink-{target}-manifest.json").write_text(
+              json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8"
+          )
+          PY
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: elink-${{ matrix.target }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish E-Link ${{ needs.version.outputs.tag }}
+    needs: [version, firmware]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      ELINK_VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download all firmware builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: elink-*
+          path: release
+          merge-multiple: true
+
+      - name: Verify complete release and create checksums
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("release")
+          for target in ("esp32", "esp32-s3", "esp32-c3"):
+              m = json.loads((root / f"elink-{target}-manifest.json").read_text())
+              if m["version"] != os.environ["ELINK_VERSION"] or m["target"] != target:
+                  raise SystemExit(f"Wrong manifest for {target}")
+              for section in ("install", "application"):
+                  e = m[section]
+                  p = root / e["file"]
+                  data = p.read_bytes()
+                  if not data or len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
+                      raise SystemExit(f"Corrupt asset: {p}")
+          PY
+          cd release
+          sha256sum elink-*.bin > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+      - name: Create version tag and publish release
+        run: |
+          # Do not publish an outdated commit if main advanced during this build.
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [ "$current_main" != "$GITHUB_SHA" ]; then
+            echo "main has advanced; skipping this older release. Its build artifacts remain available."
+            exit 0
+          fi
+
+          # Never move or overwrite an existing tag. A tag created by an earlier
+          # attempt can be reused only if it points to this exact commit.
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            existing="$(git rev-parse "$TAG^{commit}")"
+            if [ "$existing" != "$GITHUB_SHA" ]; then
+              echo "Tag $TAG already points to another commit." >&2
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+
+          if state="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [ "$state" = "false" ]; then
+              echo "Release $TAG already exists; not overwriting it."
+              exit 0
+            fi
+            echo "An existing draft for $TAG must be reviewed before publishing." >&2
+            exit 1
+          fi
+
+          gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "E-Link $TAG" \
+            --generate-notes
