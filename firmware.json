@@ -5,31 +5,51 @@
         {
             "id": "elink",
             "name": "E-Link",
-            "version": "0.2.0",
+            "version": "0.2.4",
             "chip": "esp32",
-            "tag": "v0.2.0",
+            "tag": "v0.2.4",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
-                    "asset": "bootloader.bin",
-                    "offset": "0x1000",
-                    "sha256": "3D234A7471F67B013686DABD4DEE7C1FA915C9928463616A94BC9297ACF1ABF8"
-                },
+                    "asset": "elink-esp32-full.bin",
+                    "offset": "0x0",
+                    "sha256": "dc750c875a38b99e418b7fd3c98c699cb8305178903cc4493ea07c478a0fbd2c",
+                    "size": 941056
+                }
+            ]
+        },
+        {
+            "id": "elink-esp32-s3",
+            "name": "E-Link",
+            "version": "0.2.4",
+            "chip": "esp32s3",
+            "tag": "v0.2.4",
+            "baud": 460800,
+            "enabled": true,
+            "files": [
                 {
-                    "asset": "partitions.bin",
-                    "offset": "0x8000",
-                    "sha256": "F94C5D786A7A8FAB06AC5D10E33BF37711A6697636DC037559EA19CC410A17F0"
-                },
+                    "asset": "elink-esp32-s3-full.bin",
+                    "offset": "0x0",
+                    "sha256": "054dd03936d9d3456aa8626f89810c8058d74cfac3748942728c9e457fa9ff3f",
+                    "size": 883936
+                }
+            ]
+        },
+        {
+            "id": "elink-esp32-c3",
+            "name": "E-Link",
+            "version": "0.2.4",
+            "chip": "esp32c3",
+            "tag": "v0.2.4",
+            "baud": 460800,
+            "enabled": true,
+            "files": [
                 {
-                    "asset": "boot_app0.bin",
-                    "offset": "0xE000",
-                    "sha256": "EE2679CAC5F7885CFF3349BB5EA9FB14FAC1A8FD2B65BA6A55AB4E9BC1E91A7E"
-                },
-                {
-                    "asset": "firmware.bin",
-                    "offset": "0x10000",
-                    "sha256": "148B959CBFF1C38AA8E1D5C0BA9D612C54997B945E56A63F41223EEF650653A1"
+                    "asset": "elink-esp32-c3-full.bin",
+                    "offset": "0x0",
+                    "sha256": "2873cadb605088d38f98a4876320ebdaa47a5b08091efcb4e551fa93b0ffabaf",
+                    "size": 955328
                 }
             ]
         }
