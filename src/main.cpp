@@ -115,6 +115,10 @@ void manageWifi() {
         mdnsActive=MDNS.begin(cfg.hostname.c_str());
         if(mdnsActive) {
             MDNS.addService("http","tcp",80);
+            MDNS.addService("elink","tcp",80);
+            MDNS.addServiceTxt("elink","tcp","name",cfg.name.c_str());
+            MDNS.addServiceTxt("elink","tcp","version",VERSION);
+            MDNS.addServiceTxt("elink","tcp","chip",CHIP);
             logLine("Web: http://"+cfg.hostname+".local");
         } else logLine("mDNS utilgjengelig; bruk IP-adressen.");
     }
@@ -345,6 +349,8 @@ void routes() {
     web.begin();
 }
 
+#include "elink_usb.h"
+
 void setup() {
     Serial.begin(115200);
     delay(350); startedAt=millis();
@@ -356,6 +362,7 @@ void setup() {
     beginWifi(); routes();
 }
 void loop() {
+    pollUsbConfig();
     manageWifi(); pollButtons();
     if(portalDnsActive) portalDns.processNextRequest();
     web.handleClient();
