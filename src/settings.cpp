@@ -50,8 +50,65 @@ bool validCommand(JsonVariantConst v, String& encoded, String& err) {
     serializeJson(v, encoded);
     return encoded.length() > 0;
 }
+static bool readId(JsonVariantConst v, String& out) {
+    if (!readString(v,out,1,128)) return false;
+    bool nonspace=false;
+    for (size_t i=0;i<out.length();i++) if (uint8_t(out[i])>32) nonspace=true;
+    return nonspace;
+}
+static bool keyValid(const String& s) {
+    if(!s.length() || s.length()>24) return false;
+    for(size_t i=0;i<s.length();i++) {
+        char c=s[i];
+        if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-')) return false;
+    }
+    return true;
+}
+static bool validIp(const String& s) {
+    IPAddress ip;
+    return !s.length() || (ip.fromString(s.c_str()) && ip.toString()==s &&
+        ip[0]!=0 && ip[0]!=127 && ip[0]<224);
+}
+static bool validToken(JsonVariantConst v, String& token) {
+    token="";
+    return v.isNull() || (readString(v,token,0,128) &&
+        (!token.length() || token.length()>=16));
+}
+static int findTarget(const Settings& s,const String& key) {
+    for(size_t j=0;j<s.targetCount;j++) if(s.targets[j].key==key) return int(j);
+    return -1;
+}
+void defaultTarget(Settings& s) {
+    s.targetCount=1;
+    s.targets[0]=Target{};
+    s.targets[0].key="standard";
+    s.targets[0].name="Standardmål";
+}
+bool transportChanged(const Settings& a, const Settings& b) {
+    if(a.elinkId!=b.elinkId || a.searchPort!=b.searchPort ||
+       a.elinkPort!=b.elinkPort || a.targetCount!=b.targetCount) return true;
+    for(size_t j=0;j<a.targetCount;j++) {
+        const Target& x=a.targets[j]; const Target& y=b.targets[j];
+        if(x.key!=y.key || x.name!=y.name || x.useELink!=y.useELink ||
+           x.ip!=y.ip || x.port!=y.port || x.peer!=y.peer || x.token!=y.token) return true;
+    }
+    return false;
+}
+// Tokens never appear in public config. Preserve by stable key and unchanged
+// peer identity; never carry a saved secret to a newly edited destination.
+void preserveTargetTokens(JsonDocument& d,const Settings& current) {
+    if(!d["targets"].is<JsonArray>()) return;
+    for(JsonObject target:d["targets"].as<JsonArray>()) {
+        if(!target["token"].isNull() || target["transport"]!="elink") continue;
+        if(!target["key"].is<const char*>() || !target["peer"].is<const char*>()) continue;
+        int index=findTarget(current,target["key"].as<const char*>());
+        if(index>=0 && current.targets[index].useELink &&
+           current.targets[index].peer==target["peer"].as<const char*>())
+            target["token"]=current.targets[index].token;
+    }
+}
 bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
-    if (!v.is<JsonObjectConst>() || !intRange(v["schema"],1,1))
+    if (!v.is<JsonObjectConst>() || !intRange(v["schema"],1,2))
         return fail(err,"Ukjent konfigurasjonsformat.");
     if (!readString(v["name"],s.name,1,48) || !readString(v["hostname"],s.hostname,1,32) || !hostnameValid(s.hostname))
         return fail(err,"Navn eller vertsnavn er ugyldig (a–z, 0–9, bindestrek).");
@@ -66,12 +123,77 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         (s.adminPassword.length() && s.adminPassword.length()<12) ||
         (s.adminEnabled && s.adminPassword.length()<12))
         return fail(err,"Velg et adminpassord på 12–63 byte før innlogging aktiveres.");
-    if (!readString(v["serverIp"],s.serverIp,0,15) || !intRange(v["port"],1,65535))
-        return fail(err,"Ugyldig server-IP eller TCP-port.");
-    IPAddress ip;
-    if (s.serverIp.length() && (!ip.fromString(s.serverIp.c_str()) || ip.toString()!=s.serverIp ||
-        ip[0]==0 || ip[0]==127 || ip[0]>=224))
-        return fail(err,"Bruk EKS-serverens IPv4-adresse (unicast).");
+    const bool legacy=v["schema"].as<int>()==1;
+    s.elinkId=s.hostname;
+    s.searchPort=25001; s.elinkPort=15000;
+    if (!v["elinkId"].isNull() && !readId(v["elinkId"],s.elinkId))
+        return fail(err,"Egen E-Link-ID må være 1–128 byte og ikke bare mellomrom.");
+    if (!v["searchPort"].isNull()) {
+        if (!intRange(v["searchPort"],1,65535)) return fail(err,"Ugyldig søkeport.");
+        s.searchPort=v["searchPort"].as<uint16_t>();
+    }
+    if (!v["elinkPort"].isNull()) {
+        if (!intRange(v["elinkPort"],1,65535) || v["elinkPort"].as<int>()==80)
+            return fail(err,"Ugyldig lokal E-Link TCP-port (80 brukes til web).");
+        s.elinkPort=v["elinkPort"].as<uint16_t>();
+    }
+    s.targetCount=0;
+    if(legacy) {
+        // Schema 1: one global EKS endpoint; all previous inputs inherit it.
+        defaultTarget(s);
+        Target& t=s.targets[0];
+        if(!v["transport"].isNull()) {
+            String mode;
+            if(!readString(v["transport"],mode,3,5) || (mode!="tcp" && mode!="elink"))
+                return fail(err,"Ugyldig tidligere transport.");
+            t.useELink=mode=="elink";
+        }
+        if(t.useELink) {
+            t.peer="EKS-Server";
+            if(!v["elinkServerId"].isNull() && !readId(v["elinkServerId"],t.peer))
+                return fail(err,"Ugyldig tidligere mottaker-ID.");
+            if(t.peer==s.elinkId || !validToken(v["elinkToken"],t.token))
+                return fail(err,"Ugyldig tidligere E-Link-ID eller token.");
+        } else {
+            if(!readString(v["serverIp"],t.ip,0,15) || !validIp(t.ip) ||
+               !intRange(v["port"],1,65535))
+                return fail(err,"Ugyldig tidligere TCP-mål.");
+            t.port=v["port"].as<uint16_t>();
+        }
+    } else {
+        if(!v["targets"].is<JsonArrayConst>() || v["targets"].size()>MAX_TARGETS)
+            return fail(err,"Maks 8 mål.");
+        size_t nativeCount=0;
+        for(JsonVariantConst item:v["targets"].as<JsonArrayConst>()) {
+            Target& t=s.targets[s.targetCount]; t=Target{};
+            String mode;
+            if(!item.is<JsonObjectConst>() || !readString(item["key"],t.key,1,24) ||
+               !keyValid(t.key) || findTarget(s,t.key)>=0 ||
+               !readId(item["name"],t.name) || t.name.length()>48 ||
+               !readString(item["transport"],mode,3,5) || (mode!="tcp" && mode!="elink"))
+                return fail(err,"Ugyldig mål-ID, navn eller transport.");
+            t.useELink=mode=="elink";
+            if(t.useELink) {
+                if(++nativeCount>MAX_ELINK_TARGETS)
+                    return fail(err,"Maks 4 E-Link-mål samtidig.");
+                if(!readId(item["peer"],t.peer) || t.peer==s.elinkId ||
+                   !validToken(item["token"],t.token))
+                    return fail(err,"E-Link-mål: kontroller ID og token (tomt eller 16–128 byte).");
+            } else {
+                if(!readString(item["ip"],t.ip,0,15) || !validIp(t.ip) ||
+                   !intRange(item["port"],1,65535))
+                    return fail(err,"TCP-mål: ugyldig IP eller port.");
+                t.port=item["port"].as<uint16_t>();
+            }
+            for(size_t j=0;j<s.targetCount;j++) {
+                const Target& old=s.targets[j];
+                if(t.useELink==old.useELink &&
+                   (t.useELink ? t.peer==old.peer : (t.ip.length() && t.ip==old.ip && t.port==old.port)))
+                    return fail(err,"Samme mottaker kan ikke legges til flere ganger.");
+            }
+            ++s.targetCount;
+        }
+    }
     if (!v["inputs"].is<JsonArrayConst>() || v["inputs"].size()>MAX_INPUTS)
         return fail(err,"Maks 8 innganger.");
     s.count=0;
@@ -111,6 +233,19 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         } else if ((i.mode!=ButtonMode::Hold && !i.press.length()) ||
                    (i.mode!=ButtonMode::Press && !i.longPress.length()))
             return fail(err,"Velg kommando for alle aktive utløsere.");
+        i.targets=0;
+        if(legacy) i.targets=targetBit(0);
+        else {
+            if(!e["targets"].is<JsonArrayConst>() || e["targets"].size()>MAX_TARGETS)
+                return fail(err,"Velg gyldige mål for inngangen.");
+            for(JsonVariantConst key:e["targets"].as<JsonArrayConst>()) {
+                if(!key.is<const char*>()) return fail(err,"Ugyldig målreferanse.");
+                int index=findTarget(s,key.as<const char*>());
+                if(index<0 || (i.targets&targetBit(index)))
+                    return fail(err,"Inngangen har ukjent eller duplisert mål.");
+                i.targets|=targetBit(index);
+            }
+        }
         ++s.count;
     }
     return true;
@@ -122,10 +257,22 @@ static void putCommand(JsonObject o, const char* key, const String& text) {
     else o[key].set(tmp.as<JsonVariantConst>());
 }
 void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
-    d.clear(); d["schema"]=1; d["name"]=s.name; d["hostname"]=s.hostname;
-    d["ssid"]=s.ssid; d["serverIp"]=s.serverIp; d["port"]=s.port; d["adminEnabled"]=s.adminEnabled;
-    if (secrets) { d["wifiPassword"]=s.wifiPassword; d["adminPassword"]=s.adminPassword; }
-    else { d["hasWifiPassword"]=s.wifiPassword.length()>0; d["hasAdminPassword"]=s.adminPassword.length()>0; }
+    d.clear(); d["schema"]=2; d["name"]=s.name; d["hostname"]=s.hostname;
+    d["ssid"]=s.ssid; d["adminEnabled"]=s.adminEnabled;
+    d["elinkId"]=s.elinkId; d["searchPort"]=s.searchPort; d["elinkPort"]=s.elinkPort;
+    if(secrets) {d["wifiPassword"]=s.wifiPassword; d["adminPassword"]=s.adminPassword;}
+    else {d["hasWifiPassword"]=s.wifiPassword.length()>0; d["hasAdminPassword"]=s.adminPassword.length()>0;}
+    JsonArray targets=d["targets"].to<JsonArray>();
+    for(size_t j=0;j<s.targetCount;j++) {
+        const Target& t=s.targets[j];
+        JsonObject o=targets.add<JsonObject>();
+        o["key"]=t.key; o["name"]=t.name; o["transport"]=t.useELink?"elink":"tcp";
+        if(t.useELink) {
+            o["peer"]=t.peer;
+            if(secrets) o["token"]=t.token;
+            else o["hasToken"]=t.token.length()>0;
+        } else {o["ip"]=t.ip; o["port"]=t.port;}
+    }
     JsonArray a=d["inputs"].to<JsonArray>();
     for(size_t j=0;j<s.count;j++) {
         const Input& i=s.inputs[j];
@@ -133,6 +280,8 @@ void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
         o["name"]=i.name; o["pin"]=i.pin;
         o["mode"]=i.mode==ButtonMode::Press?"press":i.mode==ButtonMode::Hold?"hold":i.mode==ButtonMode::Momentary?"momentary":"both";
         o["debounce"]=i.debounce; o["hold"]=i.hold;
+        JsonArray selected=o["targets"].to<JsonArray>();
+        for(size_t k=0;k<s.targetCount;k++) if(i.targets&targetBit(k)) selected.add(s.targets[k].key);
         putCommand(o,"press",i.press); putCommand(o,"longPress",i.longPress);
     }
 }

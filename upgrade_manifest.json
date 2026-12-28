@@ -1,0 +1,90 @@
+{
+  "src/main.cpp": [
+    "c5612e721395248a73091f91180e0067db2df3a42887f3441f58e025fd4594ad",
+    "4b9a3bfe91d67fa04d01bf4e44177857c35cf393dcf00c6914fda1b0b8f9a651",
+    "3681b0be04c7cd8c3f706b65b8276d5132c801365cb6c9392948141f6c10644d",
+    "fd3efb3d179379a2c486290012c3b7ed88274fb6777c0757a3c412e9eb855c4f"
+  ],
+  "src/settings.cpp": [
+    "87e3aaa28fb3f0d92c02709dedcbc42736f90d8db374e77bd2ad2b73ed7bfc5d",
+    "ff8efa0f918960145acdab66113cf2b46904dbe40193c11cf3da88201e2accc2"
+  ],
+  "src/elink_request.cpp": [
+    "7ac8347a12328e3cae0709fb81cdb1619666ea607e8f0728e23a3ae371c5e018"
+  ],
+  "include/settings.h": [
+    "ffe08d898d4dd81af399a59501c5122c62a53ba5aa6079f888d61d356670fee7",
+    "8f97e13f874acde04e4bd59aa96fc17add50fd9b9bbb3a584166b903e8d12cda"
+  ],
+  "include/elink_native.h": [
+    "fce0cc1eaa10fb0c8b07f9108b9d560e05f7b74e5b81b057f451fe3b94a76134"
+  ],
+  "include/elink_request.h": [
+    "afab6bbb0427c8444beb2c332ed2472285ce8bd48ff985d092708a8e5b5595fa"
+  ],
+  "include/elink_usb.h": [
+    "0771b0730b434957fb2126e8880fb97331ffaf718334b230febf022f435c757f",
+    "74e8da05f3d6bab3a0a2e5b57e917996b6274bda5b7428d5b829acecf668357a",
+    "7a5fe4ffd54c62cf2ff43fcd5971ddb62e5a4745f460faa5379f1943aecbde98"
+  ],
+  "include/elink_web_transport.h": [
+    "b0bd34f7246b6fcbcd23170d9892c2b660f8af391c6fd9de9216ed87191c5763"
+  ],
+  "web/app.js": [
+    "635e7f5737143334141fc36994a974fd8401469e2ece9b7d95b5a3f526b8f8e3",
+    "8b8ab1b0575787c5827d9476ab082e7bd3cdf17e2ce9b3dba00d734815efb02a"
+  ],
+  "web/style.css": [
+    "684649acd747a885af68f6ef2b73cca8417533f1091180c828fddd60baaef854",
+    "93f407159b7b7e1ac53e325ae3594711f1a5b47da371399ad3a3b72dda576be4"
+  ],
+  "platformio.ini": [
+    "5ab0f6510a6f0672944c852ed8cdaf49e61b6ed32d3ba862e108598f2c0f2d3b",
+    "15d8854c3aeaf8b66ec0a36c628a505669aacb2c4fed127d9b18d8cf4ce18df4"
+  ],
+  "scripts/full_image.py": [
+    "2538ecbdb00816e36c0c343d3782ea596d5a964beabd647b090bd8d8bba9ae24"
+  ],
+  "tests/settings_test.cpp": [
+    "639d5458ae4df36c4c152b981bd54e5032c872c7aecdb5a7b0fb7e1e9e28fda6",
+    "b1b7863897dad86d27b23c3d2052a405b301da5446ba246fd78c02dafcfa0b7d"
+  ],
+  "tests/elink_request_test.cpp": [
+    "a843df43905052abaee54faf223722e9fc3ccc495d63aa93b4f44479386fdd06"
+  ],
+  "tests/elink_roundtrip_test.cpp": [
+    "1e87ce2406d29e131a3cb9f8cb097081d7a64cf405e8ab1c30462cfe95e74796"
+  ],
+  "tests/test_ecs_roundtrip.py": [
+    "1459ede26d2f293a21557c952f1ac7dbc7f55da4affd52fac1bceaac13ad94d6"
+  ],
+  "lib/Elektra-ELink/README.md": [
+    "b957125dfcb45cbc8d0b6f418a8e584b02d69e70a77cc78bf937a5c8503036f2"
+  ],
+  "lib/Elektra-ELink/library.json": [
+    "08312070fb46bcf82939821c5558a625ac2e2ffb562ec0277ccf5b4c6283d80c"
+  ],
+  "lib/Elektra-ELink/library.properties": [
+    "48e32d3e95c31acba57192a8ffbd242e64485221ffcf72fa859c00e304c7c6b3"
+  ],
+  "lib/Elektra-ELink/src/ELink.cpp": [
+    "8443528799b74dfe8b4dd3aa3b971a99a3a203a711f1bf9901b550614d483469"
+  ],
+  "lib/Elektra-ELink/src/ELink.hpp": [
+    "c8030ece8f5622afaa14ba90760874dd8d4f6913283cbb88d15a5129d2606275"
+  ],
+  "lib/Elektra-ELink/src/Json.hpp": [
+    "9f2c2fce2164fe385c11b21d0b0544b80f234b0bec7d3f8907adca17d12b5e05"
+  ],
+  "lib/Elektra-ELink/src/Socket.hpp": [
+    "87feed143658ed1b131bd2d15ff4ef9e468aa0dd50a5f2b09739e9d3ebe4679e"
+  ],
+  "web/index.html": [
+    "b725a43b0315916fb137d2305671ce2ee8c3a2a10c756f4f92eecaf77a9befea"
+  ],
+  "include/target_router.h": [],
+  "tests/elink_multi_test.cpp": [],
+  "tests/test_ecs_multi.py": [],
+  "tests/test_web_targets.py": [],
+  "tests/test_web_targets_model.js": []
+}

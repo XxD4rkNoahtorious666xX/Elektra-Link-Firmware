@@ -1,0 +1,9 @@
+{
+  "name": "Elektra-ELink",
+  "version": "0.2.0",
+  "description": "E-Link shared C++ discovery, direct TCP and heartbeat engine",
+  "frameworks": ["arduino"],
+  "platforms": ["espressif32"],
+  "headers": ["ELink.hpp"],
+  "build": {"srcDir": "src", "flags": "-std=gnu++17"}
+}

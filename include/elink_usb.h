@@ -111,12 +111,11 @@ static void usbProcess(const String& line) {
         if (d["wifiPassword"].isNull()) d["wifiPassword"] = cfg.wifiPassword;
         if (d["adminPassword"].isNull()) d["adminPassword"] = cfg.adminPassword;
         if (d["adminEnabled"].isNull()) d["adminEnabled"] = cfg.adminEnabled;
-        for (size_t j=0; j<cfg.count; ++j) {
-            if (cfg.inputs[j].mode == ButtonMode::Momentary &&
-                (momentaryActive[j] || (jobs && uxQueueMessagesWaiting(jobs)>0))) {
-                usbError(out, "Slipp momentanknappen og vent til kommandokøen er tom.");
-                return;
-            }
+        if(d["schema"]!=2) {usbError(out,"Bruk webgrensesnittet for konfigurasjon med flere mål.");return;}
+        preserveTargetTokens(d,cfg);
+        if(commandsBusy()) {
+            usbError(out, "Vent til aktive kommandoer er ferdige og slipp momentanknapper før lagring.");
+            return;
         }
         Settings candidate;
         String error;
@@ -129,7 +128,7 @@ static void usbProcess(const String& line) {
             return;
         }
         bool reboot = candidate.ssid != cfg.ssid ||
-            candidate.wifiPassword != cfg.wifiPassword || candidate.hostname != cfg.hostname;
+            candidate.wifiPassword != cfg.wifiPassword || candidate.hostname != cfg.hostname || transportChanged(cfg,candidate);
         for (size_t j=0; j<cfg.count; ++j) pinMode(cfg.inputs[j].pin, INPUT);
         if (jobs) xQueueReset(jobs);
         cfg = candidate;

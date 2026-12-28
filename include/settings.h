@@ -6,6 +6,10 @@
 constexpr size_t MAX_CONFIG = 6144;
 constexpr size_t MAX_MESSAGE = 768;
 constexpr size_t MAX_INPUTS = 8;
+constexpr size_t MAX_TARGETS = 8;
+constexpr size_t MAX_ELINK_TARGETS = 4;
+using TargetMask = uint16_t;
+constexpr TargetMask targetBit(size_t index) { return TargetMask(1U << index); }
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 constexpr const char* CHIP = "ESP32-S3";
@@ -21,22 +25,42 @@ constexpr int SAFE_PINS[] = {0,4,13,14,18,19,21,22,23,25,26,27,32,33};
 #endif
 constexpr size_t SAFE_PIN_COUNT = sizeof(SAFE_PINS)/sizeof(SAFE_PINS[0]);
 
+struct Target {
+    String key, name, ip, peer, token;
+    bool useELink = false;
+    uint16_t port = 12000;
+};
 struct Input {
     int pin = -1;
     String name;
     ButtonMode mode = ButtonMode::Press;
     uint32_t debounce = 35, hold = 800;
-    String press, longPress, release; // complete EKS JSON arrays, compact and validated
+    String press, longPress, release;
+    TargetMask targets = 0;
 };
-
 struct Settings {
-    String name, hostname, ssid, wifiPassword, adminPassword, serverIp;
+    String name, hostname, ssid, wifiPassword, adminPassword;
     bool adminEnabled = false;
-    uint16_t port = 12000;
+    String elinkId;
+    uint16_t searchPort = 25001, elinkPort = 15000;
+    size_t targetCount = 0;
+    Target targets[MAX_TARGETS];
     size_t count = 0;
     Input inputs[MAX_INPUTS];
+
+    bool hasELink() const {
+        for(size_t j=0;j<targetCount;j++) if(targets[j].useELink) return true;
+        return false;
+    }
+    bool hasTcp() const {
+        for(size_t j=0;j<targetCount;j++) if(!targets[j].useELink) return true;
+        return false;
+    }
 };
 
 bool validCommand(JsonVariantConst value, String& encoded, String& error);
 bool parseSettings(JsonVariantConst value, Settings& out, String& error);
 void encodeSettings(const Settings& s, JsonDocument& d, bool secrets);
+bool transportChanged(const Settings& before, const Settings& after);
+void defaultTarget(Settings& s);
+void preserveTargetTokens(JsonDocument& d, const Settings& current);

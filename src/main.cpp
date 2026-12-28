@@ -6,19 +6,21 @@
 #include <Preferences.h>
 #include <memory>
 #include <new>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include "settings.h"
+#include "target_router.h"
 #include "web_generated.h"
 
-constexpr const char* VERSION = "0.2.0";
+constexpr const char* VERSION = "0.4.0";
 WebServer web(80);
 DNSServer portalDns;
 bool portalDnsActive=false;
 Preferences prefs;
 Settings cfg;
 Button buttons[MAX_INPUTS];
-bool momentaryActive[MAX_INPUTS]={};
+TargetMask momentaryActive[MAX_INPUTS]={};
 String setupKey, apName;
 bool storageReady=false, apActive=false, lanActive=false, mdnsActive=false;
 uint32_t nextWifi=0, connectedAt=0, restartAt=0, startedAt=0;
@@ -31,16 +33,25 @@ struct Job {
     char ip[16];
     uint16_t port;
     uint32_t queued;
-    char label[90], command[MAX_MESSAGE];
+    char label[128], command[MAX_MESSAGE];
 };
 struct Result { char text[300]; };
 QueueHandle_t jobs=nullptr, results=nullptr;
+std::atomic<bool> legacyInFlight{false};
 
 void logLine(const String& text) {
     String line=String((millis()-startedAt)/1000)+"s | "+text;
     Serial.println(line);
     if(logSize<LOG_COUNT) logs[(logStart+logSize++)%LOG_COUNT]=line;
     else { logs[logStart]=line; logStart=(logStart+1)%LOG_COUNT; }
+}
+
+#include "elink_native.h"
+
+bool commandsBusy() {
+    if(nativeBusy() || legacyInFlight.load() || (jobs && uxQueueMessagesWaiting(jobs)>0)) return true;
+    for(size_t j=0;j<cfg.count;j++) if(momentaryActive[j]) return true;
+    return false;
 }
 
 bool saveConfig(const Settings& candidate) {
@@ -57,7 +68,7 @@ void loadConfig() {
     String suffix=id; suffix.toLowerCase();
     apName="E-Link-"+suffix;
     setupKey="elink1234";
-    cfg.name=apName; cfg.hostname="elink-"+suffix;
+    cfg.name=apName; cfg.hostname="elink-"+suffix; cfg.elinkId=cfg.hostname; defaultTarget(cfg);
     if(storageReady) {
         size_t n=prefs.getBytesLength("settings");
         if(n>0 && n<=MAX_CONFIG) {
@@ -153,6 +164,8 @@ void worker(void*) {
     Job j{};
     for(;;) {
         if(xQueueReceive(jobs,&j,portMAX_DELAY)!=pdTRUE) continue;
+        legacyInFlight.store(true);
+        struct ClearActive { ~ClearActive(){legacyInFlight.store(false);} } active;
         if(uint32_t(millis()-j.queued)>5000) { reportJob(j,"Ikke sendt: utløpt i kø."); continue; }
         if(WiFi.status()!=WL_CONNECTED) { reportJob(j,"Ikke sendt: WiFi frakoblet."); continue; }
         IPAddress ip; ip.fromString(j.ip);
@@ -186,36 +199,53 @@ void worker(void*) {
     }
 }
 
-bool enqueue(const String& command, const String& label, String& error) {
+bool enqueueOne(size_t target,const String& command,const String& label,String& error) {
     if(!command.length()) {error="Ingen kommando konfigurert.";return false;}
-    if(!jobs) {error="Kommandokø utilgjengelig.";return false;}
-    if(!cfg.serverIp.length()) {error="EKS-IP er ikke konfigurert.";return false;}
+    if(restartPending) {error="Enheten starter på nytt.";return false;}
     if(WiFi.status()!=WL_CONNECTED) {error="WiFi er frakoblet.";return false;}
-    Job j{}; j.port=cfg.port; j.queued=millis();
-    strlcpy(j.ip,cfg.serverIp.c_str(),sizeof(j.ip));
+    const Target& t=cfg.targets[target];
+    if(t.useELink) return sendNative(target,command,label,error);
+    if(!jobs) {error="TCP-kommandokø utilgjengelig.";return false;}
+    if(!t.ip.length()) {error="Målets IP er ikke konfigurert.";return false;}
+    Job j{}; j.port=t.port; j.queued=millis();
+    strlcpy(j.ip,t.ip.c_str(),sizeof(j.ip));
     strlcpy(j.label,label.c_str(),sizeof(j.label));
     strlcpy(j.command,command.c_str(),sizeof(j.command));
-    if(xQueueSend(jobs,&j,0)!=pdTRUE) {error="Kommandokø full.";return false;}
-    logLine(label+" | Lagt i kø: "+command);
+    if(xQueueSend(jobs,&j,0)!=pdTRUE) {error="TCP-kommandokø full.";return false;}
+    logLine(label+" | TCP lagt i kø.");
     return true;
 }
+
+TargetMask enqueueTargets(TargetMask selected,const String& command,const String& label) {
+    if(!selected) {logLine(label+" | Ingen mål valgt.");return 0;}
+    return routeTargets(cfg.targetCount,selected,[&](size_t target) {
+        String error;
+        String targetLabel=label+" → "+cfg.targets[target].name;
+        bool accepted=enqueueOne(target,command,targetLabel,error);
+        if(!accepted) logLine(targetLabel+" | "+error);
+        return accepted;
+    });
+}
 void pollButtons() {
+    if(restartPending) return;
     for(size_t j=0;j<cfg.count;j++) {
         const Input& i=cfg.inputs[j];
         ButtonEvent ev=buttons[j].update(digitalRead(i.pin)==LOW,millis(),i.mode,i.debounce,i.hold);
         if(ev==ButtonEvent::None) continue;
         String label=i.name+(ev==ButtonEvent::Hold?" / Hold":ev==ButtonEvent::Short?" / Kort trykk":ev==ButtonEvent::Release?" / Slipp":" / Trykk");
-        String error;
         if(i.mode==ButtonMode::Momentary) {
-            // A failed enqueue for start must not stop unrelated audio.
+            // Stop is sent only to the destinations whose start was accepted.
+            // An offline destination must not stop unrelated audio on release.
             if(ev==ButtonEvent::Press) {
-                momentaryActive[j]=enqueue(i.press,label,error);
-                if(!momentaryActive[j]) logLine(label+" | "+error);
+                momentaryActive[j]=enqueueTargets(i.targets,i.press,label);
             } else if(ev==ButtonEvent::Release && momentaryActive[j]) {
-                momentaryActive[j]=false;
-                if(!enqueue(i.release,label,error)) logLine(label+" | STOPP ikke lagt i kø: "+error);
+                const TargetMask started=momentaryActive[j]; momentaryActive[j]=0;
+                TargetMask stopped=enqueueTargets(started,i.release,label);
+                if(stopped!=started) logLine(label+" | STOPP nådde ikke køen til alle startede mål.");
             }
-        } else if(!enqueue(ev==ButtonEvent::Hold?i.longPress:i.press,label,error)) logLine(label+" | "+error);
+        } else {
+            enqueueTargets(i.targets,ev==ButtonEvent::Hold?i.longPress:i.press,label);
+        }
     }
 }
 
@@ -300,20 +330,19 @@ void routes() {
         if(d["wifiPassword"].isNull()) d["wifiPassword"]=cfg.wifiPassword;
         if(d["adminPassword"].isNull()) d["adminPassword"]=cfg.adminPassword;
         if(d["adminEnabled"].isNull()) d["adminEnabled"]=cfg.adminEnabled;
-        // Do not reset button state or discard a queued stop during use.
-        for(size_t j=0;j<cfg.count;j++) {
-            if(cfg.inputs[j].mode==ButtonMode::Momentary &&
-                (momentaryActive[j] || (jobs && uxQueueMessagesWaiting(jobs)>0))) {
-                errorJson(409,"Slipp momentanknappen og vent til kommandokøen er tom før lagring.");return;
-            }
+        if(d["schema"]!=2) {errorJson(400,"Bruk det nye webgrensesnittet for konfigurasjon med flere mål.");return;}
+        preserveTargetTokens(d,cfg);
+        if(commandsBusy()) {
+            errorJson(409,"Vent til aktive kommandoer er ferdige og slipp momentanknapper før lagring.");return;
         }
         Settings candidate; String error;
         if(!parseSettings(d.as<JsonVariantConst>(),candidate,error)) {errorJson(400,error);return;}
         if(!saveConfig(candidate)) {errorJson(507,"Lagring mislyktes (maks 6144 byte eller NVS-feil).");return;}
-        bool reboot=candidate.ssid!=cfg.ssid || candidate.wifiPassword!=cfg.wifiPassword || candidate.hostname!=cfg.hostname;
+        bool reboot=candidate.ssid!=cfg.ssid || candidate.wifiPassword!=cfg.wifiPassword || candidate.hostname!=cfg.hostname || transportChanged(cfg,candidate);
         for(size_t j=0;j<cfg.count;j++)pinMode(cfg.inputs[j].pin,INPUT);
         if(jobs)xQueueReset(jobs);
         cfg=candidate; configurePins();
+        if(mdnsActive) MDNS.addServiceTxt("elink","tcp","name",cfg.name.c_str());
         logLine("Innstillinger lagret. Ventende kommandoer slettet.");
         JsonDocument out;out["ok"]=true;out["restart"]=reboot;out["hostname"]=cfg.hostname;
         replyJson(200,out);
@@ -327,7 +356,21 @@ void routes() {
         d["ip"]=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"";
         d["ap"]=apActive;d["apName"]=apName;d["adminEnabled"]=cfg.adminEnabled;
         d["rssi"]=WiFi.status()==WL_CONNECTED?WiFi.RSSI():0;
-        d["serverIp"]=cfg.serverIp;d["port"]=cfg.port;
+        d["elinkId"]=cfg.elinkId;d["searchPort"]=cfg.searchPort;
+        d["elinkRunning"]=nativeLink && nativeLink->running();
+        d["elinkError"]=nativeError;
+        JsonArray targetStatus=d["targets"].to<JsonArray>();
+        for(size_t j=0;j<cfg.targetCount;j++) {
+            const Target& t=cfg.targets[j];
+            JsonObject item=targetStatus.add<JsonObject>();
+            item["key"]=t.key;item["name"]=t.name;item["transport"]=t.useELink?"elink":"tcp";
+            String destination=t.useELink?t.peer:t.ip;
+            if(!t.useELink && destination.length()) destination+=":"+String(t.port);
+            item["destination"]=destination;
+            item["connected"]=nativeTargetConnected(j);
+            item["state"]=t.useELink?(nativeTargetConnected(j)?"connected":nativeError.length()?"error":nativeLink?"searching":"waiting"):
+                (!t.ip.length()?"unconfigured":WiFi.status()==WL_CONNECTED?"ready":"waiting");
+        }
         d["uptime"]=(millis()-startedAt)/1000;d["storage"]=storageReady;
         JsonArray pins=d["pins"].to<JsonArray>();
         for(int pin:SAFE_PINS)pins.add(pin);
@@ -335,6 +378,7 @@ void routes() {
         for(size_t i=0;i<cfg.count;i++) {
             JsonObject v=inputs.add<JsonObject>();
             v["pin"]=cfg.inputs[i].pin;v["name"]=cfg.inputs[i].name;v["down"]=buttons[i].down();
+            v["targetCount"]=targetCountInMask(cfg.inputs[i].targets);
         }
         JsonArray lines=d["log"].to<JsonArray>();
         for(size_t j=0;j<logSize;j++) lines.add(logs[(logStart+j)%LOG_COUNT]);
@@ -348,9 +392,11 @@ void routes() {
         if(j<0 || size_t(j)>=cfg.count || (event!="press" && event!="hold" && event!="release")) {errorJson(400,"Ugyldig inngang.");return;}
         const Input& i=cfg.inputs[j];
         if((event=="press" && i.mode==ButtonMode::Hold)||(event=="hold" && (i.mode==ButtonMode::Press || i.mode==ButtonMode::Momentary))||(event=="release" && i.mode!=ButtonMode::Momentary)) {errorJson(400,"Utløser er deaktivert.");return;}
-        String error;
-        if(!enqueue(event=="hold"?i.longPress:event=="release"?i.release:i.press,"Test / "+i.name,error)) {errorJson(503,error);return;}
-        okJson();
+        TargetMask accepted=enqueueTargets(i.targets,event=="hold"?i.longPress:event=="release"?i.release:i.press,"Test / "+i.name);
+        if(!accepted) {errorJson(503,i.targets?"Ingen mål tok imot kommandoen. Se loggen.":"Ingen mål valgt for inngangen.");return;}
+        JsonDocument out;out["ok"]=true;
+        out["accepted"]=targetCountInMask(accepted);out["total"]=targetCountInMask(i.targets);
+        replyJson(200,out);
     });
     registerApi("/api/reboot",HTTP_POST,[]{if(authorized(true)){okJson();scheduleRestart();}});
     // OS captive-portal probes (Android, iOS, Windows, etc.) are HTTP
@@ -370,15 +416,19 @@ void setup() {
     Serial.begin(115200);
     delay(350); startedAt=millis();
     loadConfig(); configurePins();
-    jobs=xQueueCreate(8,sizeof(Job)); results=xQueueCreate(12,sizeof(Result));
-    if(!jobs||!results||xTaskCreate(worker,"eks-tcp",8192,nullptr,1,nullptr)!=pdPASS) {
-        jobs=nullptr; logLine("Kunne ikke starte kommandotråd.");
+    if(cfg.hasTcp()) {
+        jobs=xQueueCreate(16,sizeof(Job)); results=xQueueCreate(16,sizeof(Result));
+        if(!jobs||!results||xTaskCreate(worker,"eks-tcp",8192,nullptr,1,nullptr)!=pdPASS) {
+            if(jobs) vQueueDelete(jobs);
+            if(results) vQueueDelete(results);
+            jobs=nullptr; results=nullptr; logLine("Kunne ikke starte kommandotråd.");
+        }
     }
     beginWifi(); routes();
 }
 void loop() {
     pollUsbConfig();
-    manageWifi(); pollButtons();
+    manageWifi(); pollNative(); pollButtons();
     if(portalDnsActive) portalDns.processNextRequest();
     web.handleClient();
     if(results) {Result r{};while(xQueueReceive(results,&r,0)==pdTRUE)logLine(r.text);}
