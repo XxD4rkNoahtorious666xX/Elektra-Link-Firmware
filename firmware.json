@@ -5,16 +5,16 @@
         {
             "id": "elink",
             "name": "E-Link",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "chip": "esp32",
-            "tag": "v0.4.0",
+            "tag": "v0.4.1",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-full.bin",
                     "offset": "0x0",
-                    "sha256": "692e50ed7db18ae2e8cd619b8dbb7f5ec789ed2beac7373fdd01f524d57da6cb",
+                    "sha256": "6ab3e89e70d5dc0adf67e249769832e5d534c27de4e206cb53f322435ed0234e",
                     "size": 1002064
                 }
             ]
@@ -22,16 +22,16 @@
         {
             "id": "elink-esp32-s3",
             "name": "E-Link",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "chip": "esp32s3",
-            "tag": "v0.4.0",
+            "tag": "v0.4.1",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-s3-full.bin",
                     "offset": "0x0",
-                    "sha256": "a2d2ef75c02c7369f5a2afcb31168ff16a9ee1844c3b0f1e929e9e1f68f3962c",
+                    "sha256": "c0956d7c215b67f88f04941c04cc48dc09de1c1d91794893ad98c2feb7dcb294",
                     "size": 943424
                 }
             ]
@@ -39,16 +39,16 @@
         {
             "id": "elink-esp32-c3",
             "name": "E-Link",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "chip": "esp32c3",
-            "tag": "v0.4.0",
+            "tag": "v0.4.1",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-c3-full.bin",
                     "offset": "0x0",
-                    "sha256": "388e2aa18ab6dc9f4704926950fd66ac57799eac3ed5f7943c032ea10620eb64",
+                    "sha256": "113a837b27fc84d63e1060a51f220ac785bcf29506df405cb5dc4d57365de67b",
                     "size": 1011888
                 }
             ]
