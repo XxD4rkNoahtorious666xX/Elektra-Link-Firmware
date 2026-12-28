@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "E-Link",
+  "version": "0.1.0",
+  "target": "esp32",
+  "chip": "esp32",
+  "board": "esp32dev",
+  "flash_size": "4MB",
+  "install": {
+    "file": "elink-full.bin",
+    "address": "0x0",
+    "size": 932640,
+    "sha256": "3faf556965147f92d3e6db0d578d79b4f8067b28e6b3b08a89cc062d5fbc916a"
+  },
+  "application": {
+    "file": "firmware.bin",
+    "address": "0x10000",
+    "size": 867104,
+    "sha256": "ece31e6c52c97407442b505aeac38dd483bc7d66f745eba0f17a94b3d02a8141"
+  },
+  "images": [
+    {
+      "address": "0x1000",
+      "file": "bootloader.bin"
+    },
+    {
+      "address": "0x8000",
+      "file": "partitions.bin"
+    },
+    {
+      "address": "0xe000",
+      "file": "boot_app0.bin"
+    },
+    {
+      "address": "0x10000",
+      "file": "firmware.bin"
+    }
+  ]
+}

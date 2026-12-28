@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elektra-elink"
+version = "0.2.0"
+description = "Desentralisert enhetsoppdagelse og direkte TCP-kommunikasjon for E-Link"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: System :: Networking",
+]
+
+[project.scripts]
+elink-demo = "elink.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

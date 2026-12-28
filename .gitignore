@@ -1,7 +1,7 @@
-.pio/
-.vscode/
-include/web_generated.h
+.venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
 dist/
-binaries/
+.pytest_cache/
