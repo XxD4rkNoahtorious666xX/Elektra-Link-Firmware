@@ -15,7 +15,7 @@
 #include "tcp_activity.h"
 #include "web_generated.h"
 
-constexpr const char* VERSION = "0.7.1";
+constexpr const char* VERSION = "0.8.0";
 WebServer web(80);
 DNSServer portalDns;
 bool portalDnsActive=false;
@@ -367,6 +367,7 @@ void pollButtons() {
     }
 }
 
+#include "elink_rfid.h"
 #include "elink_web_transport.h"
 
 bool authorized(bool write=false) {
@@ -454,6 +455,7 @@ void routes() {
         if(d["adminEnabled"].isNull()) d["adminEnabled"]=cfg.adminEnabled;
         if(d["schema"]!=2) {errorJson(400,"Bruk det nye webgrensesnittet for konfigurasjon med flere mål.");return;}
         preserveTargetTokens(d,cfg);
+        preserveRfidSettings(d,cfg);
         if(d["outputToken"].isNull())d["outputToken"]=cfg.outputToken;
         if(commandsBusy()) {
             errorJson(409,"Vent til aktive kommandoer er ferdige og slipp momentanknapper før lagring.");return;
@@ -462,6 +464,13 @@ void routes() {
         if(!parseSettings(d.as<JsonVariantConst>(),candidate,error)) {errorJson(400,error);return;}
         if(!saveConfig(candidate)) {errorJson(507,"Lagring mislyktes (maks 6144 byte eller NVS-feil).");return;}
         bool reboot=candidate.ssid!=cfg.ssid || candidate.wifiPassword!=cfg.wifiPassword || candidate.hostname!=cfg.hostname || transportChanged(cfg,candidate);
+        if(reboot){
+            // Do not reconfigure live GPIO while the SPI worker may own pins.
+            JsonDocument out;out["ok"]=true;out["restart"]=true;out["hostname"]=candidate.hostname;
+            out["wifiMode"]=wifiModeName(candidate.wifiMode);out["apAddress"]=candidate.apAddress;
+            out["apName"]=candidate.apSsid.length()?candidate.apSsid:defaultApName;
+            replyJson(200,out);scheduleRestart();return;
+        }
         // Stop the old receiver before index/config changes, and leave old
         // outputs inactive. The new configuration starts with all outputs off.
         stopNative();
@@ -516,6 +525,7 @@ void routes() {
                 if(activity.outcome!=TcpOutcome::None)item["tcpLastAgo"]=uint32_t(millis()-activity.completedAt)/1000;
             }
         }
+        encodeRfidStatus(d["rfid"].to<JsonObject>());
         d["uptime"]=(millis()-startedAt)/1000;d["storage"]=storageReady;
         JsonArray pins=d["pins"].to<JsonArray>();
         for(int pin:SAFE_PINS)pins.add(pin);
@@ -591,11 +601,11 @@ void setup() {
             jobs=nullptr; results=nullptr; logLine("Kunne ikke starte kommandotråd.");
         }
     }
-    beginWifi(); routes();
+    beginWifi(); routes();beginRfid();
 }
 void loop() {
     pollUsbConfig();
-    manageWifi(); pollNative(); pollButtons();
+    manageWifi(); pollNative(); pollButtons(); pollRfid();
     if(portalDnsActive) portalDns.processNextRequest();
     web.handleClient();
     if(results) {Result r{};while(xQueueReceive(results,&r,0)==pdTRUE)logLine(r.text);}

@@ -119,6 +119,8 @@ static void usbProcess(const String& line) {
         if (d["adminEnabled"].isNull()) d["adminEnabled"] = cfg.adminEnabled;
         if(d["schema"]!=2) {usbError(out,"Bruk webgrensesnittet for konfigurasjon med flere mål.");return;}
         preserveTargetTokens(d,cfg);
+        preserveRfidSettings(d,cfg);
+        if(d["outputToken"].isNull())d["outputToken"]=cfg.outputToken;
         if(commandsBusy()) {
             usbError(out, "Vent til aktive kommandoer er ferdige og slipp momentanknapper før lagring.");
             return;
@@ -135,6 +137,9 @@ static void usbProcess(const String& line) {
         }
         bool reboot = candidate.ssid != cfg.ssid ||
             candidate.wifiPassword != cfg.wifiPassword || candidate.hostname != cfg.hostname || transportChanged(cfg,candidate);
+        if(reboot){out["restart"]=true;usbReply(out);scheduleRestart();return;}
+        stopNative();allOutputsOff();resetTcpActivity();
+        for(size_t j=0;j<cfg.outputCount;j++)pinMode(cfg.outputs[j].pin,INPUT);
         for (size_t j=0; j<cfg.count; ++j) pinMode(cfg.inputs[j].pin, INPUT);
         if (jobs) xQueueReset(jobs);
         cfg = candidate;

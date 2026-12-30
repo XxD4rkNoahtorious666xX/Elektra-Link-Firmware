@@ -152,7 +152,7 @@ function updateStatus(){
     node.textContent=!liveAvailable?'Ukjent':saved&&edited&&saved.pin===edited.pin?(saved.active?'PÅ':'AV'):'Ikke lagret';
     node.className='targetbadge '+(saved&&edited&&saved.pin===edited.pin&&saved.active?'connected':'waiting');
   });
-  refreshManualControls();
+  refreshManualControls();updateRfidLive();
   if(page==='io')updateIoLive();
   if(page==='connections')updateConnectionList();
   const log=$('#log');if(log){const atBottom=log.scrollTop+log.clientHeight>=log.scrollHeight-25;log.textContent=status.log.join('\n')||'Ingen hendelser.';if(atBottom)log.scrollTop=log.scrollHeight;}
@@ -162,6 +162,7 @@ async function tick(){
   polling=true;try{status=await api('/api/status');liveAvailable=true;updateStatus();}
   catch{
     liveAvailable=false;$('#dot').className='dot offline';$('#conn').textContent='Mistet kontakt';refreshManualControls();
+    updateRfidLive();
     if(page==='io')updateIoLive();
     if(page==='connections')updateConnectionList();
     const count=$('#connectioncount');if(count)count.textContent=connectionCountText();
@@ -230,15 +231,69 @@ function editCommand(i,key,label,index){
   if(momentary)actions.append(makeTest('Test stopp','release'));
   w.append(actions);return w;
 }
+const rfidPins=[5,18,19,22,23];
+function rfidPinAvailable(pin){return !cfg.rfid?.enabled||!rfidPins.includes(pin);}
+function updateRfidLive(){
+  const state=status?.rfid;
+  let label='Ukjent',cls='waiting';
+  if(dirty){label='Ikke lagret';cls='unsaved';}
+  else if(liveAvailable&&state){
+    if(state.state==='ready'){label=state.present?'Kort lest':'Klar';cls=state.present?'connected':'inactive';}
+    else if(state.state==='disabled'){label='Av';cls='inactive';}
+    else if(state.state==='error'){label='Feil';cls='error';}
+    else label='Søker leser';
+  }
+  for(const id of ['#rfidstate','#rfidiostate']){
+    const node=$(id);if(node){node.textContent=label;node.className='targetbadge '+cls;}
+  }
+  const last=$('#rfidlastcard');if(last)last.textContent=liveAvailable&&state?(state.lastCardId||state.lastUid||'—'):'—';
+  const warning=$('#rfidwarning');if(warning){
+    warning.hidden=!(liveAvailable&&state?.incompatible);
+    warning.textContent='Dette kortet har 7 eller 10 byte UID. Velg vanlig UID-format for å sende det.';
+  }
+}
+function renderRfid(){
+  if(!status.rfid?.supported)return;
+  cfg.rfid??={enabled:false,legacyUid:true,targets:[]};
+  const r=cfg.rfid;
+  const box=el('article','card io-config-card rfid-config');
+  const state=el('span','targetbadge waiting');state.id='rfidstate';
+  box.append(append(el('div','cardhead io-config-head'),el('h2','','RFID · MFRC522'),state),
+    check('Aktiver RFID-leser',r.enabled,v=>{r.enabled=v;markDirty();render();}));
+  if(r.enabled){
+    const conflicts=[...cfg.inputs,...(cfg.outputs||[])].filter(i=>rfidPins.includes(i.pin));
+    if(conflicts.length)box.append(el('p','pin-warning','Flytt '+conflicts.map(i=>'GPIO '+i.pin).join(', ')+' før du lagrer. Disse pinnene er reservert for RFID.'));
+    box.append(select('Kort-ID-format',r.legacyUid?'legacy':'uid',[
+      ['legacy','MicroPython · UID + BCC (4-byte kort)'],['uid','Vanlig UID (4, 7 eller 10 byte)']],v=>r.legacyUid=v==='legacy'));
+    const last=el('code','rfid-id','—');last.id='rfidlastcard';
+    const warning=el('p','pin-warning');warning.id='rfidwarning';warning.hidden=true;
+    box.append(append(el('div','rfid-readout'),el('small','muted','Sist lest kort-ID'),last),warning);
+    const targets=append(el('div','targetpicker'),append(el('div','targethead'),el('h3','','Mål'),btn('Administrer mål','secondary small',()=>go('targets'))));
+    const remote=cfg.targets.filter(t=>t.transport!=='local');
+    if(!remote.length)targets.append(el('p','muted','Ingen eksterne mål. Kort-ID vises uten sending.'));
+    for(const t of remote){
+      const line=el('label','targetchoice'),cb=el('input');cb.type='checkbox';cb.checked=r.targets.includes(t.key);
+      cb.onchange=()=>{r.targets=cb.checked?[...r.targets,t.key]:r.targets.filter(k=>k!==t.key);markDirty();};
+      line.append(cb,append(el('div','targetinfo'),el('strong','',t.name),el('small','muted',targetDescription(t))));
+      targets.append(line);
+    }
+    box.append(targets,el('p','muted','Sender kort-ID én gang per avlesning; bruker kortets lagrede handling hos mottakeren. Uten valgt mål leses ID-en bare lokalt.'));
+    const wiring=el('details','advanced');
+    wiring.append(el('summary','','Tilkobling'),el('p','','SCK → GPIO 18 · MOSI → 23 · MISO → 19 · SDA/SS → 5 · RST → 22 · 3,3 V · GND. IRQ brukes ikke.'));
+    box.append(wiring);
+  }
+  content.append(box);
+}
 function renderInputs(){
-  const free=status.pins.filter(p=>!cfg.inputs.some(i=>i.pin===p)&&!(cfg.outputs||[]).some(o=>o.pin===p));
+  const free=status.pins.filter(p=>rfidPinAvailable(p)&&!cfg.inputs.some(i=>i.pin===p)&&!(cfg.outputs||[]).some(o=>o.pin===p));
   const add=btn('+ Legg til knapp','primary',()=>{
     const pin=free[0];if(pin===undefined)return;
     cfg.inputs.push({pin,name:'Knapp '+(cfg.inputs.length+1),mode:'press',debounce:35,hold:800,press:defaultCommand(cfg.targets.length===1&&cfg.targets[0].transport==='local'?'set_output':'spill_sang'),longPress:null,targets:cfg.targets.length===1?[cfg.targets[0].key]:[]});
     markDirty();render();
   });
   add.disabled=!free.length||cfg.inputs.length>=maxInputs;
-  content.append(heading('Innganger','Koble en normalt åpen knapp mellom valgt GPIO og GND.',add));
+  content.append(heading('Innganger','Knapper og RFID-leser.',add));
+  renderRfid();
   if(!cfg.inputs.length)content.append(append(el('div','empty'),el('p','','Ingen knapper ennå.'),btn('Legg til din første knapp','secondary',()=>add.click())));
   cfg.inputs.forEach((i,index)=>{
     const box=el('article','card io-config-card input-config');
@@ -246,7 +301,7 @@ function renderInputs(){
     box.append(append(el('div','cardhead io-config-head'),
       append(el('div','io-config-title'),el('span','tag','GPIO '+i.pin),title),
       btn('Fjern','danger small',()=>{cfg.inputs.splice(index,1);markDirty();render();})));
-    const available=status.pins.filter(p=>p===i.pin||(!cfg.inputs.some(x=>x.pin===p)&&!(cfg.outputs||[]).some(o=>o.pin===p)));
+    const available=status.pins.filter(p=>p===i.pin||(rfidPinAvailable(p)&&!cfg.inputs.some(x=>x.pin===p)&&!(cfg.outputs||[]).some(o=>o.pin===p)));
     box.append(grid(input('Navn',i.name,v=>{i.name=v;title.textContent=v||'Uten navn';},{maxLength:48}),select('GPIO',i.pin,available.map(p=>[p,p===0&&status.chip==='ESP32'?'GPIO 0 (BOOT)':'GPIO '+p]),v=>{i.pin=Number(v);render();})));
     box.append(grid(select('Knappemodus',i.mode,[['press','Knapp · ved trykk'],['hold','Hold-knapp · langt trykk'],['both','Kort + langt trykk'],['momentary','Momentanknapp · trykk / slipp']],v=>{
       i.mode=v;
@@ -338,10 +393,11 @@ function renderTargets(){
   for(const t of cfg.targets){
     const box=el('article','card');
     const live=statusPill('unsaved');live.dataset.targetState=t.key;
-    const used=cfg.inputs.filter(i=>i.targets.includes(t.key)).length;
+    const used=cfg.inputs.filter(i=>i.targets.includes(t.key)).length+(cfg.rfid?.targets.includes(t.key)?1:0);
     const remove=btn('Fjern','danger small',()=>{
       if(used&&!confirm('Fjerne '+t.name+' fra '+used+' inngang(er)?'))return;
       cfg.inputs.forEach(i=>i.targets=i.targets.filter(k=>k!==t.key));
+      if(cfg.rfid)cfg.rfid.targets=cfg.rfid.targets.filter(k=>k!==t.key);
       cfg.targets=cfg.targets.filter(x=>x.key!==t.key);
       markDirty();render();
     });
@@ -351,7 +407,7 @@ function renderTargets(){
         t.transport=v;
         if(v==='elink'){t.peer='';t.hasToken=false;t.token='';delete t.ip;delete t.port;}
         else if(v==='tcp'){t.ip='';t.port=12000;delete t.peer;delete t.token;delete t.hasToken;}
-        else{delete t.ip;delete t.port;delete t.peer;delete t.token;delete t.hasToken;}
+        else{delete t.ip;delete t.port;delete t.peer;delete t.token;delete t.hasToken;if(cfg.rfid)cfg.rfid.targets=cfg.rfid.targets.filter(k=>k!==t.key);}
         render();
       })));
     if(t.transport==='elink'){
@@ -374,7 +430,7 @@ function renderTargets(){
 
 function renderOutputs(){
   cfg.outputs??=[];
-  const free=(status.outputPins||[]).filter(p=>!cfg.inputs.some(i=>i.pin===p)&&!cfg.outputs.some(o=>o.pin===p));
+  const free=(status.outputPins||[]).filter(p=>rfidPinAvailable(p)&&!cfg.inputs.some(i=>i.pin===p)&&!cfg.outputs.some(o=>o.pin===p));
   const add=btn('+ Legg til utgang','primary',()=>{
     if(!free.length||cfg.outputs.length>=maxOutputs)return;
     let n=1;while(cfg.outputs.some(o=>o.id==='utgang-'+n))n++;
@@ -393,7 +449,7 @@ function renderOutputs(){
     box.append(append(el('div','cardhead io-config-head'),
       append(el('div','io-config-title'),el('span','tag','GPIO '+o.pin),title,state),
       btn('Fjern','danger small',()=>{cfg.outputs.splice(index,1);markDirty();render();})));
-    const available=(status.outputPins||[]).filter(p=>p===o.pin||(!cfg.outputs.some(x=>x.pin===p)&&!cfg.inputs.some(i=>i.pin===p)));
+    const available=(status.outputPins||[]).filter(p=>p===o.pin||(rfidPinAvailable(p)&&!cfg.outputs.some(x=>x.pin===p)&&!cfg.inputs.some(i=>i.pin===p)));
     box.append(grid(input('Utgangs-ID',o.id,v=>{o.id=v;title.textContent=v||'Mangler utgangs-ID';state.dataset.outputState=v;state.textContent='Ikke lagret';state.className='targetbadge unsaved';},{maxLength:24,hint:'A–Z, a–z, 0–9, bindestrek og understrek.'}),
       select('GPIO',o.pin,available.map(p=>[p,p===2&&status.chip==='ESP32'?'GPIO 2 (ofte innebygd LED)':'GPIO '+p]),v=>{o.pin=Number(v);render();})),
       select('Polaritet',o.activeLow?'low':'high',[['high','Aktiv HIGH (true = HIGH)'],['low','Aktiv LOW (true = LOW)']],v=>o.activeLow=v==='low'));
@@ -504,8 +560,9 @@ function renderIoOverview(){
   const targetsFor=i=>(i.targets||[]).map(key=>(cfg.targets||[]).find(t=>t.key===key));
   const targetName=t=>!t?'Ukjent mål':t.transport==='local'?'Lokal':t.name||targetEndpoint(t)||'Uten navn';
   const localInputs=new Map(outputs.map(o=>[o.id,[]]));
-  content.append(section('Innganger',inputs.length,'inputs'));
-  if(!inputs.length)content.append(el('div','empty','Ingen innganger konfigurert.'));
+  const showRfid=!!cfg.rfid?.enabled;
+  content.append(section('Innganger',inputs.length+(showRfid?1:0),'inputs'));
+  if(!inputs.length&&!showRfid)content.append(el('div','empty','Ingen innganger konfigurert.'));
   else{
     const list=el('div','io-list io-input-list');
     list.append(listHeader('Inngang','Handling','Mål','Status'));
@@ -527,6 +584,15 @@ function renderIoOverview(){
       if(!destinations.length)names.append(el('span','muted','Ingen mål'));
       else for(const t of destinations)names.append(el('span','io-destination',targetName(t)));
       list.append(append(el('div','io-row'),identity(i.name||'Uten navn',i.pin),actions,names,ioStatusPill('input',i.pin)));
+    }
+    if(showRfid){
+      const state=el('span','targetbadge waiting');state.id='rfidiostate';
+      const names=append(el('div','io-destinations'),el('small','io-mobile-label','Mål'));
+      const destinations=targetsFor(cfg.rfid);
+      if(!destinations.length)names.append(el('span','muted','Ingen mål'));
+      else for(const t of destinations)names.append(el('span','io-destination',targetName(t)));
+      list.append(append(el('div','io-row'),append(el('div','io-identity'),el('strong','','RFID'),el('small','io-pin','MFRC522')),
+        el('div','io-actions','Les kort-ID'),names,state));
     }
     content.append(list);
   }

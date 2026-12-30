@@ -216,3 +216,7 @@ main{padding:22px 14px 80px}
 .targetbadge.peer-online{color:var(--success);border-color:var(--border)}
 @media(max-width:700px){.peer-entry{gap:8px}}
 .targetbadge.connecting{color:var(--warning)}
+
+/* RFID readout stays compact and selectable. */
+.rfid-readout{display:flex;flex-direction:column;gap:6px;margin:12px 0;padding:12px 15px;background:var(--canvas);border:1px solid var(--border);border-radius:8px}
+.rfid-id{font-size:1.1rem;color:var(--accent);font-weight:600;overflow-wrap:anywhere;user-select:all}

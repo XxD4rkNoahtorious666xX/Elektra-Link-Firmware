@@ -114,6 +114,7 @@ void defaultTarget(Settings& s) {
     s.targets[0].name="Standardmål";
 }
 bool transportChanged(const Settings& a, const Settings& b) {
+    if(a.rfid.enabled!=b.rfid.enabled || a.rfid.legacyUid!=b.rfid.legacyUid || a.rfid.targets!=b.rfid.targets)return true;
     if(a.outputCount!=b.outputCount || a.outputToken!=b.outputToken)return true;
     for(size_t j=0;j<a.outputCount;j++) {
         const Output& x=a.outputs[j];const Output& y=b.outputs[j];
@@ -320,6 +321,27 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         }
         ++s.count;
     }
+    // Optional RFID reader. Older saved configurations remain disabled.
+    s.rfid=RfidSettings{};
+    if(!v["rfid"].isNull()){
+        auto reader=v["rfid"];
+        if(!reader.is<JsonObjectConst>() || !reader["enabled"].is<bool>() ||
+           !reader["legacyUid"].is<bool>() || !reader["targets"].is<JsonArrayConst>() ||
+           reader["targets"].size()>MAX_TARGETS)
+            return fail(err,"Ugyldig RFID-konfigurasjon.");
+        s.rfid.enabled=reader["enabled"].as<bool>();
+        s.rfid.legacyUid=reader["legacyUid"].as<bool>();
+        if(s.rfid.enabled&&!RFID_SUPPORTED)return fail(err,"RFID støttes foreløpig på vanlig ESP32.");
+        for(JsonVariantConst key:reader["targets"].as<JsonArrayConst>()){
+            if(!key.is<const char*>())return fail(err,"Ugyldig RFID-mål.");
+            int index=findTarget(s,key.as<const char*>());
+            if(index<0||(s.rfid.targets&targetBit(index)))return fail(err,"Ukjent eller duplisert RFID-mål.");
+            if(s.targets[index].useLocal)return fail(err,"RFID kort-ID krever E-Link eller vanlig TCP-mål.");
+            s.rfid.targets|=targetBit(index);
+        }
+        if(s.rfid.enabled)for(size_t j=0;j<s.count;j++)
+            if(rfidReservedPin(s.inputs[j].pin))return fail(err,"RFID bruker GPIO 5, 18, 19, 22 og 23. Flytt inngangen først.");
+    }
     // Older configurations have no outputs and migrate without changes to inputs.
     s.outputCount=0;
     if(!validToken(v["outputToken"],s.outputToken))
@@ -332,6 +354,7 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
            !readString(item["id"],o.id,1,24) || !outputIdValid(o.id) || !item["activeLow"].is<bool>())
             return fail(err,"Ugyldig utgang: ID, GPIO eller polaritet.");
         o.pin=item["pin"].as<int>();o.activeLow=item["activeLow"].as<bool>();
+        if(s.rfid.enabled&&rfidReservedPin(o.pin))return fail(err,"RFID bruker GPIO 5, 18, 19, 22 og 23. Flytt utgangen først.");
         if(!safeOutputPin(o.pin)) return fail(err,"GPIO kan ikke brukes som utgang.");
         for(size_t j=0;j<s.count;j++) if(s.inputs[j].pin==o.pin) return fail(err,"GPIO brukes allerede som inngang.");
         for(size_t j=0;j<s.outputCount;j++) if(s.outputs[j].pin==o.pin || s.outputs[j].id==o.id)
@@ -364,8 +387,18 @@ static void putCommand(JsonObject o, const char* key, const String& text) {
     if (deserializeJson(tmp,text)) o[key]=nullptr;
     else o[key].set(tmp.as<JsonVariantConst>());
 }
+void encodeRfidSettings(const Settings& s,JsonObject out){
+    out["enabled"]=s.rfid.enabled;
+    out["legacyUid"]=s.rfid.legacyUid;
+    auto targets=out["targets"].to<JsonArray>();
+    for(size_t j=0;j<s.targetCount;j++)if(s.rfid.targets&targetBit(j))targets.add(s.targets[j].key);
+}
+void preserveRfidSettings(JsonDocument& d,const Settings& current){
+    if(d["rfid"].isNull())encodeRfidSettings(current,d["rfid"].to<JsonObject>());
+}
 void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
     d.clear(); d["schema"]=2; d["name"]=s.name; d["hostname"]=s.hostname;
+    encodeRfidSettings(s,d["rfid"].to<JsonObject>());
     d["ssid"]=s.ssid; d["adminEnabled"]=s.adminEnabled;
     d["wifiMode"]=wifiModeName(s.wifiMode);d["apSsid"]=s.apSsid;d["apAddress"]=s.apAddress;
     if(secrets)d["apPassword"]=s.apPassword;else d["hasApPassword"]=s.apPassword.length()>0;

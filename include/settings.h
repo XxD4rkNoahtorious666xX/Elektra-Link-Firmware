@@ -15,17 +15,17 @@ constexpr TargetMask targetBit(size_t index) { return TargetMask(1U << index); }
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 constexpr const char* CHIP = "ESP32-S3";
-constexpr int SAFE_PINS[] = {4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21};
-constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
+inline constexpr int SAFE_PINS[] = {4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21};
+inline constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 constexpr const char* CHIP = "ESP32-C3";
-constexpr int SAFE_PINS[] = {3,4,5,6,7,10};
-constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
+inline constexpr int SAFE_PINS[] = {3,4,5,6,7,10};
+inline constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 constexpr const char* CHIP = "ESP32";
-constexpr int SAFE_PINS[] = {0,4,13,14,18,19,21,22,23,25,26,27,32,33};
+inline constexpr int SAFE_PINS[] = {0,4,13,14,18,19,21,22,23,25,26,27,32,33};
 // GPIO2 is an opt-in output only; avoid selecting it as the default.
-constexpr int SAFE_OUTPUT_PINS[] = {13,14,18,19,21,22,23,25,26,27,32,33,2};
+inline constexpr int SAFE_OUTPUT_PINS[] = {13,14,18,19,21,22,23,25,26,27,32,33,2};
 #else
 #error Unsupported ESP32 chip
 #endif
@@ -55,6 +55,20 @@ struct Output {
     bool activeLow=false;
 
 };
+// Fixed wiring matches the user's existing ESP32 MicroPython installation.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+constexpr bool RFID_SUPPORTED=true;
+#else
+constexpr bool RFID_SUPPORTED=false;
+#endif
+constexpr int RFID_SCK=18, RFID_MOSI=23, RFID_MISO=19, RFID_CS=5, RFID_RST=22;
+inline bool rfidReservedPin(int pin) {
+    return pin==RFID_SCK||pin==RFID_MOSI||pin==RFID_MISO||pin==RFID_CS||pin==RFID_RST;
+}
+struct RfidSettings {
+    bool enabled=false, legacyUid=true;
+    TargetMask targets=0;
+};
 struct Settings {
     String name, hostname, ssid, wifiPassword, adminPassword;
     bool adminEnabled = false;
@@ -67,6 +81,7 @@ struct Settings {
     size_t outputCount = 0;
     Output outputs[MAX_OUTPUTS];
     String outputToken;
+    RfidSettings rfid;
     size_t count = 0;
     Input inputs[MAX_INPUTS];
 
@@ -87,3 +102,5 @@ void encodeSettings(const Settings& s, JsonDocument& d, bool secrets);
 bool transportChanged(const Settings& before, const Settings& after);
 void defaultTarget(Settings& s);
 void preserveTargetTokens(JsonDocument& d, const Settings& current);
+void encodeRfidSettings(const Settings& s, JsonObject out);
+void preserveRfidSettings(JsonDocument& d,const Settings& current);
