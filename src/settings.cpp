@@ -119,11 +119,12 @@ bool transportChanged(const Settings& a, const Settings& b) {
         const Output& x=a.outputs[j];const Output& y=b.outputs[j];
         if(x.id!=y.id || x.pin!=y.pin || x.activeLow!=y.activeLow)return true;
     }
-    if(a.elinkId!=b.elinkId || a.searchPort!=b.searchPort ||
+    if(a.wifiMode!=b.wifiMode || a.apSsid!=b.apSsid || a.apPassword!=b.apPassword || a.apAddress!=b.apAddress ||
+       a.elinkId!=b.elinkId || a.searchPort!=b.searchPort ||
        a.elinkPort!=b.elinkPort || a.targetCount!=b.targetCount) return true;
     for(size_t j=0;j<a.targetCount;j++) {
         const Target& x=a.targets[j]; const Target& y=b.targets[j];
-        if(x.key!=y.key || x.name!=y.name || x.useELink!=y.useELink ||
+        if(x.key!=y.key || x.name!=y.name || x.useELink!=y.useELink || x.useLocal!=y.useLocal ||
            x.ip!=y.ip || x.port!=y.port || x.peer!=y.peer || x.token!=y.token) return true;
     }
     return false;
@@ -157,6 +158,28 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         (s.adminPassword.length() && s.adminPassword.length()<12) ||
         (s.adminEnabled && s.adminPassword.length()<12))
         return fail(err,"Velg et adminpassord på 12–63 byte før innlogging aktiveres.");
+    s.wifiMode=WifiMode::Automatic;s.apSsid="";s.apPassword="elink1234";s.apAddress="192.168.4.1";
+    if (!v["wifiMode"].isNull()) {
+        String mode;
+        if(!readString(v["wifiMode"],mode,2,6))return fail(err,"Ugyldig nettverksmodus.");
+        if(mode=="auto")s.wifiMode=WifiMode::Automatic;
+        else if(mode=="sta")s.wifiMode=WifiMode::STA;
+        else if(mode=="ap")s.wifiMode=WifiMode::AP;
+        else if(mode=="ap_sta")s.wifiMode=WifiMode::Both;
+        else return fail(err,"Ugyldig nettverksmodus.");
+    }
+    if((s.wifiMode==WifiMode::STA||s.wifiMode==WifiMode::Both)&&!s.ssid.length())
+        return fail(err,"Velg WiFi-nettverksnavn for STA eller AP + STA.");
+    if(!v["apSsid"].isNull()&&!readString(v["apSsid"],s.apSsid,0,32))
+        return fail(err,"AP-navn: maks 32 byte.");
+    if(!v["apPassword"].isNull()&&!readString(v["apPassword"],s.apPassword,8,63))
+        return fail(err,"AP-passord: 8–63 byte.");
+    if(!v["apAddress"].isNull()&&!readString(v["apAddress"],s.apAddress,7,15))
+        return fail(err,"Ugyldig AP-IP.");
+    IPAddress apIP;
+    if(!apIP.fromString(s.apAddress.c_str())||apIP.toString()!=s.apAddress||
+       !validAPAddress((uint32_t(apIP[0])<<24)|(uint32_t(apIP[1])<<16)|(uint32_t(apIP[2])<<8)|apIP[3]))
+        return fail(err,"AP-IP må være en privat IPv4-vertsadresse i et /24-nett.");
     const bool legacy=v["schema"].as<int>()==1;
     s.elinkId=s.hostname;
     s.searchPort=25001; s.elinkPort=15000;
@@ -197,17 +220,18 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
     } else {
         if(!v["targets"].is<JsonArrayConst>() || v["targets"].size()>MAX_TARGETS)
             return fail(err,"Maks 8 mål.");
-        size_t nativeCount=0;
+        size_t nativeCount=0; bool localSeen=false;
         for(JsonVariantConst item:v["targets"].as<JsonArrayConst>()) {
             Target& t=s.targets[s.targetCount]; t=Target{};
             String mode;
             if(!item.is<JsonObjectConst>() || !readString(item["key"],t.key,1,24) ||
                !keyValid(t.key) || findTarget(s,t.key)>=0 ||
                !readId(item["name"],t.name) || t.name.length()>48 ||
-               !readString(item["transport"],mode,3,5) || (mode!="tcp" && mode!="elink"))
+               !readString(item["transport"],mode,3,5) || (mode!="tcp" && mode!="elink" && mode!="local"))
                 return fail(err,"Ugyldig mål-ID, navn eller transport.");
-            t.useELink=mode=="elink";
-            if(t.useELink) {
+            t.useELink=mode=="elink";t.useLocal=mode=="local";
+            if(t.useLocal){if(localSeen)return fail(err,"Kun ett lokalt mål er nødvendig.");localSeen=true;}
+            else if(t.useELink) {
                 if(++nativeCount>MAX_ELINK_TARGETS)
                     return fail(err,"Maks 4 E-Link-mål samtidig.");
                 if(!readId(item["peer"],t.peer) || t.peer==s.elinkId ||
@@ -221,7 +245,7 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
             }
             for(size_t j=0;j<s.targetCount;j++) {
                 const Target& old=s.targets[j];
-                if(t.useELink==old.useELink &&
+                if(!t.useLocal && !old.useLocal && t.useELink==old.useELink &&
                    (t.useELink ? t.peer==old.peer : (t.ip.length() && t.ip==old.ip && t.port==old.port)))
                     return fail(err,"Samme mottaker kan ikke legges til flere ganger.");
             }
@@ -282,11 +306,16 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
             }
         }
         for(const String* command:{&i.press,&i.longPress}) {
-            if(!command->length()) continue;
+            if((command==&i.press && i.mode==ButtonMode::Hold) || (command==&i.longPress && (i.mode==ButtonMode::Press || i.mode==ButtonMode::Momentary)) || !command->length()) continue;
             JsonDocument parsed;
-            if(!deserializeJson(parsed,*command) && parsed[0]=="set_output") {
-                for(size_t k=0;k<s.targetCount;k++) if((i.targets&targetBit(k)) && !s.targets[k].useELink)
-                    return fail(err,"Utgangskommandoer krever E-Link-mål, ikke vanlig TCP.");
+            if(!deserializeJson(parsed,*command)) {
+                const bool isOutput=parsed[0]=="set_output";
+                for(size_t k=0;k<s.targetCount;k++) if(i.targets&targetBit(k)) {
+                    if(isOutput && !s.targets[k].useELink && !s.targets[k].useLocal)
+                        return fail(err,"Utgangskommandoer krever E-Link eller lokalt mål, ikke vanlig TCP.");
+                    if(!isOutput && s.targets[k].useLocal)
+                        return fail(err,"Lokalt mål krever Styr utgang for alle aktive knappetrykk.");
+                }
             }
         }
         ++s.count;
@@ -311,6 +340,22 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         // receiver token remains the sole command-level access check.
         ++s.outputCount;
     }
+    // Local output IDs must resolve on THIS device; remote IDs remain independent.
+    for(size_t j=0;j<s.count;j++){
+        const Input& i=s.inputs[j];
+        bool local=false;
+        for(size_t k=0;k<s.targetCount;k++)if((i.targets&targetBit(k))&&s.targets[k].useLocal)local=true;
+        if(!local)continue;
+        for(const String* command:{&i.press,&i.longPress}){
+            if((command==&i.press&&i.mode==ButtonMode::Hold)||(command==&i.longPress&&(i.mode==ButtonMode::Press||i.mode==ButtonMode::Momentary)))continue;
+            JsonDocument action;
+            if(deserializeJson(action,*command)||action[0]!="set_output")return fail(err,"Lokalt mål krever utgangskommando.");
+            const String id=action[1][0].as<String>();
+            bool found=false;
+            for(size_t k=0;k<s.outputCount;k++)if(s.outputs[k].id==id)found=true;
+            if(!found)return fail(err,"Velg en eksisterende lokal utgangs-ID.");
+        }
+    }
     return true;
 }
 static void putCommand(JsonObject o, const char* key, const String& text) {
@@ -322,6 +367,8 @@ static void putCommand(JsonObject o, const char* key, const String& text) {
 void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
     d.clear(); d["schema"]=2; d["name"]=s.name; d["hostname"]=s.hostname;
     d["ssid"]=s.ssid; d["adminEnabled"]=s.adminEnabled;
+    d["wifiMode"]=wifiModeName(s.wifiMode);d["apSsid"]=s.apSsid;d["apAddress"]=s.apAddress;
+    if(secrets)d["apPassword"]=s.apPassword;else d["hasApPassword"]=s.apPassword.length()>0;
     if(secrets)d["outputToken"]=s.outputToken;
     else d["hasOutputToken"]=s.outputToken.length()>0;
     JsonArray outputs=d["outputs"].to<JsonArray>();
@@ -337,12 +384,12 @@ void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
     for(size_t j=0;j<s.targetCount;j++) {
         const Target& t=s.targets[j];
         JsonObject o=targets.add<JsonObject>();
-        o["key"]=t.key; o["name"]=t.name; o["transport"]=t.useELink?"elink":"tcp";
+        o["key"]=t.key; o["name"]=t.name; o["transport"]=t.useLocal?"local":t.useELink?"elink":"tcp";
         if(t.useELink) {
             o["peer"]=t.peer;
             if(secrets) o["token"]=t.token;
             else o["hasToken"]=t.token.length()>0;
-        } else {o["ip"]=t.ip; o["port"]=t.port;}
+        } else if(!t.useLocal) {o["ip"]=t.ip; o["port"]=t.port;}
     }
     JsonArray a=d["inputs"].to<JsonArray>();
     for(size_t j=0;j<s.count;j++) {

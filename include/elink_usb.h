@@ -97,7 +97,9 @@ static void usbProcess(const String& line) {
         JsonDocument encoded;
         encodeSettings(cfg, encoded, false);
         out["config"] = encoded.as<JsonVariantConst>();
-        out["ip"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
+        out["ip"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : (apActive ? WiFi.softAPIP().toString() : String(""));
+        out["wifiMode"] = wifiModeName(cfg.wifiMode);
+        out["apIp"] = apActive ? WiFi.softAPIP().toString() : String("");
         usbReply(out);
         return;
     }
@@ -109,6 +111,10 @@ static void usbProcess(const String& line) {
         JsonDocument d;
         d.set(req["config"].as<JsonVariantConst>());
         if (d["wifiPassword"].isNull()) d["wifiPassword"] = cfg.wifiPassword;
+        if (d["apPassword"].isNull()) d["apPassword"] = cfg.apPassword;
+        if (d["wifiMode"].isNull()) d["wifiMode"] = wifiModeName(cfg.wifiMode);
+        if (d["apSsid"].isNull()) d["apSsid"] = cfg.apSsid;
+        if (d["apAddress"].isNull()) d["apAddress"] = cfg.apAddress;
         if (d["adminPassword"].isNull()) d["adminPassword"] = cfg.adminPassword;
         if (d["adminEnabled"].isNull()) d["adminEnabled"] = cfg.adminEnabled;
         if(d["schema"]!=2) {usbError(out,"Bruk webgrensesnittet for konfigurasjon med flere mål.");return;}

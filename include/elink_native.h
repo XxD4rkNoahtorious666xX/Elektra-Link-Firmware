@@ -2,6 +2,8 @@
 // Single owner: the Arduino main loop. The real library manages discovery,
 // handshake, native keepalive and the TCP connections for all E-Link destinations.
 #include <ELink.hpp>
+#include <Socket.hpp>
+#include <Wire.hpp>
 #include <esp_system.h>
 #include "elink_request.h"
 #include "elink_stream.h"
@@ -10,7 +12,8 @@ static std::unique_ptr<elink::ELink> nativeLink;
 static uint32_t nativeNextStart=0, nativeNonce=0, nativeSeq=0;
 static TargetMask nativeConnected=0;
 static String nativeError;
-static IPAddress nativeIp;
+static NetworkSnapshot nativeNetwork;
+static uint32_t nextAPAdvertise=0;
 constexpr size_t MAX_NATIVE_PENDING=24;
 constexpr uint32_t NATIVE_REPLY_TIMEOUT=8000;
 struct NativePending {
@@ -67,23 +70,26 @@ static void stopNative() {
     if(nativeLink) {nativeLink->stop();nativeLink.reset();}
     if(nativeConnected) logLine("E-Link-forbindelser frakoblet.");
     nativeConnected=0;
-    allOutputsOff();
+    remoteOutputsOff();
     for(auto& stream:nativeStreams) stream=ELinkReplyStream{};
     for(auto& p:nativePending) nativeUnknown(p,"E-Link-forbindelsen er brutt.");
     nativeNextStart=millis();
 }
 static void pollNative() {
-    if(!cfg.hasELink() || WiFi.status()!=WL_CONNECTED || apActive || restartPending) {
+    const auto network=networkSnapshot();
+    if(!cfg.hasELink() || (!network.sta&&!network.ap) || restartPending) {
         if(nativeLink) stopNative();
         return;
     }
     const uint32_t now=millis();
-    if(nativeLink && nativeIp!=WiFi.localIP()) stopNative();
+    if(nativeLink && nativeNetwork!=network) stopNative();
     if(!nativeLink) {
         if(int32_t(now-nativeNextStart)<0) return;
         nativeNextStart=now+5000;
         elink::Config config;
         config.id=cfg.elinkId.c_str();
+        const auto broadcast=network.sta?directedBroadcast(network.sta,network.mask):directedBroadcast(network.ap,AP_MASK);
+        config.broadcast_ip=ipFromValue(broadcast).toString().c_str();
         config.search_port=cfg.searchPort;
         config.connect_port=cfg.elinkPort;
         config.broadcast_ms=2000;
@@ -103,8 +109,21 @@ static void pollNative() {
             nativeLink.reset();
             return;
         }
-        nativeIp=WiFi.localIP(); nativeError="";
+        nativeNetwork=network;nextAPAdvertise=now;nativeError="";
         logLine(String("E-Link søker etter konfigurerte mål på UDP ")+std::to_string(cfg.searchPort).c_str());
+    }
+    // E-Link 0.3.0 sends to one broadcast address. In dual mode also
+    // advertise using the library's own wire format on the AP subnet.
+    if(network.sta&&network.ap&&int32_t(now-nextAPAdvertise)>=0){
+        nextAPAdvertise=now+2000;
+        auto sock=elink::net::make(SOCK_DGRAM);
+        if(sock&&elink::net::option(sock.h,SO_BROADCAST,1)){
+            auto source=elink::net::addr(0,htonl(network.ap));
+            auto dst=elink::net::addr(cfg.searchPort,htonl(directedBroadcast(network.ap,AP_MASK)));
+            const auto data=elink::wire::advertise(cfg.elinkId.c_str(),cfg.elinkPort);
+            if(::bind(sock.h,reinterpret_cast<const sockaddr*>(&source),sizeof(source))==0)
+                ::sendto(sock.h,data.data(),data.size(),0,reinterpret_cast<const sockaddr*>(&dst),sizeof(dst));
+        }
     }
     nativeLink->poll();
     // Lifecycle events and bytes are consumed from the same ordered queue.

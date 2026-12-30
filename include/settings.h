@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "button.h"
+#include "wifi_modes.h"
 
 constexpr size_t MAX_CONFIG = 6144;
 constexpr size_t MAX_MESSAGE = 768;
@@ -15,12 +16,16 @@ constexpr TargetMask targetBit(size_t index) { return TargetMask(1U << index); }
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 constexpr const char* CHIP = "ESP32-S3";
 constexpr int SAFE_PINS[] = {4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21};
+constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 constexpr const char* CHIP = "ESP32-C3";
 constexpr int SAFE_PINS[] = {3,4,5,6,7,10};
+constexpr auto& SAFE_OUTPUT_PINS = SAFE_PINS;
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 constexpr const char* CHIP = "ESP32";
 constexpr int SAFE_PINS[] = {0,4,13,14,18,19,21,22,23,25,26,27,32,33};
+// GPIO2 is an opt-in output only; avoid selecting it as the default.
+constexpr int SAFE_OUTPUT_PINS[] = {13,14,18,19,21,22,23,25,26,27,32,33,2};
 #else
 #error Unsupported ESP32 chip
 #endif
@@ -28,7 +33,7 @@ constexpr size_t SAFE_PIN_COUNT = sizeof(SAFE_PINS)/sizeof(SAFE_PINS[0]);
 
 struct Target {
     String key, name, ip, peer, token;
-    bool useELink = false;
+    bool useELink = false, useLocal = false;
     uint16_t port = 12000;
 };
 struct Input {
@@ -39,13 +44,9 @@ struct Input {
     String press, longPress, release;
     TargetMask targets = 0;
 };
-// Only output-capable pins from the existing whitelist. Exclude GPIO0
-// (BOOT) and GPIO4 on original ESP32 to avoid using boot-sensitive pins.
+// Use the same output-only whitelist for validation and status/API listing.
 inline bool safeOutputPin(int pin) {
-#if defined(CONFIG_IDF_TARGET_ESP32)
-    if(pin==0 || pin==4) return false;
-#endif
-    for(int p:SAFE_PINS) if(p==pin) return true;
+    for(int p:SAFE_OUTPUT_PINS) if(p==pin) return true;
     return false;
 }
 struct Output {
@@ -57,6 +58,8 @@ struct Output {
 struct Settings {
     String name, hostname, ssid, wifiPassword, adminPassword;
     bool adminEnabled = false;
+    WifiMode wifiMode=WifiMode::Automatic;
+    String apSsid, apPassword="elink1234", apAddress="192.168.4.1";
     String elinkId;
     uint16_t searchPort = 25001, elinkPort = 15000;
     size_t targetCount = 0;
@@ -73,7 +76,7 @@ struct Settings {
         return false;
     }
     bool hasTcp() const {
-        for(size_t j=0;j<targetCount;j++) if(!targets[j].useELink) return true;
+        for(size_t j=0;j<targetCount;j++) if(!targets[j].useELink && !targets[j].useLocal) return true;
         return false;
     }
 };
