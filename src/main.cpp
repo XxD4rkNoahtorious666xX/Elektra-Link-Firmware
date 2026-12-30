@@ -11,15 +11,17 @@
 #include <freertos/queue.h>
 #include "settings.h"
 #include "target_router.h"
+#include "output_control.h"
 #include "web_generated.h"
 
-constexpr const char* VERSION = "0.4.0";
+constexpr const char* VERSION = "0.6.3";
 WebServer web(80);
 DNSServer portalDns;
 bool portalDnsActive=false;
 Preferences prefs;
 Settings cfg;
 Button buttons[MAX_INPUTS];
+OutputState outputStates[MAX_OUTPUTS];
 TargetMask momentaryActive[MAX_INPUTS]={};
 String setupKey, apName;
 bool storageReady=false, apActive=false, lanActive=false, mdnsActive=false;
@@ -46,6 +48,19 @@ void logLine(const String& text) {
     else { logs[logStart]=line; logStart=(logStart+1)%LOG_COUNT; }
 }
 
+void driveOutput(size_t index,bool active,uint64_t owner=0) {
+    if(index>=cfg.outputCount)return;
+    outputStates[index]={active,active?owner:0};
+    digitalWrite(cfg.outputs[index].pin,outputLevel(cfg.outputs[index],active)?HIGH:LOW);
+}
+void allOutputsOff() {
+    for(size_t j=0;j<cfg.outputCount;j++)driveOutput(j,false);
+}
+void releaseOutputs(uint64_t session) {
+    for(size_t j=0;j<cfg.outputCount;j++)if(dropOutputOwner(outputStates[j],session)) {
+        driveOutput(j,false);logLine(cfg.outputs[j].id+" | Avsender frakoblet: utgang av.");
+    }
+}
 #include "elink_native.h"
 
 bool commandsBusy() {
@@ -90,6 +105,14 @@ void loadConfig() {
 
 void configurePins() {
     for(size_t i=0;i<MAX_INPUTS;i++) momentaryActive[i]=false;
+    for(auto& state:outputStates)state={};
+    for(size_t j=0;j<cfg.outputCount;j++) {
+        const Output& output=cfg.outputs[j];
+        // Preload the inactive level before setting pin to output.
+        digitalWrite(output.pin,outputLevel(output,false)?HIGH:LOW);
+        pinMode(output.pin,OUTPUT);
+        driveOutput(j,false);
+    }
     for(size_t i=0;i<cfg.count;i++) {
         pinMode(cfg.inputs[i].pin,INPUT_PULLUP);
         buttons[i].reset(digitalRead(cfg.inputs[i].pin)==LOW,millis());
@@ -294,7 +317,7 @@ void sendAsset(const uint8_t* data,size_t length,const char* type) {
     web.sendHeader("Cache-Control","no-store");
     web.send_P(200,type,reinterpret_cast<PGM_P>(data),length);
 }
-void scheduleRestart() {restartAt=millis()+1200;restartPending=true;}
+void scheduleRestart() {allOutputsOff();restartAt=millis()+1200;restartPending=true;}
 
 bool requestFromAP() {
     return apActive && web.client().localIP()==WiFi.softAPIP();
@@ -332,6 +355,7 @@ void routes() {
         if(d["adminEnabled"].isNull()) d["adminEnabled"]=cfg.adminEnabled;
         if(d["schema"]!=2) {errorJson(400,"Bruk det nye webgrensesnittet for konfigurasjon med flere mål.");return;}
         preserveTargetTokens(d,cfg);
+        if(d["outputToken"].isNull())d["outputToken"]=cfg.outputToken;
         if(commandsBusy()) {
             errorJson(409,"Vent til aktive kommandoer er ferdige og slipp momentanknapper før lagring.");return;
         }
@@ -339,6 +363,11 @@ void routes() {
         if(!parseSettings(d.as<JsonVariantConst>(),candidate,error)) {errorJson(400,error);return;}
         if(!saveConfig(candidate)) {errorJson(507,"Lagring mislyktes (maks 6144 byte eller NVS-feil).");return;}
         bool reboot=candidate.ssid!=cfg.ssid || candidate.wifiPassword!=cfg.wifiPassword || candidate.hostname!=cfg.hostname || transportChanged(cfg,candidate);
+        // Stop the old receiver before index/config changes, and leave old
+        // outputs inactive. The new configuration starts with all outputs off.
+        stopNative();
+        allOutputsOff();
+        for(size_t j=0;j<cfg.outputCount;j++)pinMode(cfg.outputs[j].pin,INPUT);
         for(size_t j=0;j<cfg.count;j++)pinMode(cfg.inputs[j].pin,INPUT);
         if(jobs)xQueueReset(jobs);
         cfg=candidate; configurePins();
@@ -374,6 +403,14 @@ void routes() {
         d["uptime"]=(millis()-startedAt)/1000;d["storage"]=storageReady;
         JsonArray pins=d["pins"].to<JsonArray>();
         for(int pin:SAFE_PINS)pins.add(pin);
+        JsonArray outputPins=d["outputPins"].to<JsonArray>();
+        for(int pin:SAFE_PINS)if(safeOutputPin(pin))outputPins.add(pin);
+        JsonArray outputs=d["outputs"].to<JsonArray>();
+        for(size_t j=0;j<cfg.outputCount;j++) {
+            JsonObject item=outputs.add<JsonObject>();
+            item["id"]=cfg.outputs[j].id;item["pin"]=cfg.outputs[j].pin;
+            item["active"]=outputStates[j].active;
+        }
         JsonArray inputs=d["inputs"].to<JsonArray>();
         for(size_t i=0;i<cfg.count;i++) {
             JsonObject v=inputs.add<JsonObject>();

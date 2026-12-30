@@ -9,16 +9,19 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <chrono>
 #elif defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
 #include <lwip/sockets.h>
 #include <lwip/inet.h>
+#include <lwip/tcp.h>
 #include <fcntl.h>
 #include <esp_timer.h>
 #include <unistd.h>
 #include <errno.h>
 #else
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <fcntl.h>
@@ -120,10 +123,44 @@ inline int send_bytes(Handle s,const char* data,int size) {
     return static_cast<int>(::send(s,data,size,0));
 #endif
 }
-inline void configure_stream(Handle h) {
-    option(h,SO_KEEPALIVE,1);
+// Native TCP keepalive is independent of application data. Individual timing
+// options are best-effort because not every OS/lwIP build exposes all of them.
+inline bool configure_stream(Handle h, std::uint32_t idle,
+                             std::uint32_t interval, std::uint32_t count) {
+    if (!option(h,SO_KEEPALIVE,1)) return false;
+    int one=1;
+#ifdef TCP_NODELAY
+    (void)setsockopt(h,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<const char*>(&one),sizeof(one));
+#endif
 #ifdef SO_NOSIGPIPE
     option(h,SO_NOSIGPIPE,1);
 #endif
+#ifdef _WIN32
+    tcp_keepalive vals{};
+    vals.onoff=1;
+    vals.keepalivetime=idle*1000u;
+    vals.keepaliveinterval=interval*1000u;
+    DWORD returned=0;
+    (void)WSAIoctl(h,SIO_KEEPALIVE_VALS,&vals,sizeof(vals),nullptr,0,&returned,nullptr,nullptr);
+#else
+    int idle_value=static_cast<int>(idle);
+#ifdef TCP_KEEPIDLE
+    (void)setsockopt(h,IPPROTO_TCP,TCP_KEEPIDLE,reinterpret_cast<const char*>(&idle_value),sizeof(idle_value));
+#elif defined(TCP_KEEPALIVE)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+    idle_value *= 1000; // lwIP TCP_KEEPALIVE uses ms.
+#endif
+    (void)setsockopt(h,IPPROTO_TCP,TCP_KEEPALIVE,reinterpret_cast<const char*>(&idle_value),sizeof(idle_value));
+#endif
+#endif
+#ifdef TCP_KEEPINTVL
+    int interval_value=static_cast<int>(interval);
+    (void)setsockopt(h,IPPROTO_TCP,TCP_KEEPINTVL,reinterpret_cast<const char*>(&interval_value),sizeof(interval_value));
+#endif
+#ifdef TCP_KEEPCNT
+    int count_value=static_cast<int>(count);
+    (void)setsockopt(h,IPPROTO_TCP,TCP_KEEPCNT,reinterpret_cast<const char*>(&count_value),sizeof(count_value));
+#endif
+    return true;
 }
 }

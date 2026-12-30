@@ -7,6 +7,7 @@ constexpr size_t MAX_CONFIG = 6144;
 constexpr size_t MAX_MESSAGE = 768;
 constexpr size_t MAX_INPUTS = 8;
 constexpr size_t MAX_TARGETS = 8;
+constexpr size_t MAX_OUTPUTS = 8;
 constexpr size_t MAX_ELINK_TARGETS = 4;
 using TargetMask = uint16_t;
 constexpr TargetMask targetBit(size_t index) { return TargetMask(1U << index); }
@@ -38,6 +39,21 @@ struct Input {
     String press, longPress, release;
     TargetMask targets = 0;
 };
+// Only output-capable pins from the existing whitelist. Exclude GPIO0
+// (BOOT) and GPIO4 on original ESP32 to avoid using boot-sensitive pins.
+inline bool safeOutputPin(int pin) {
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    if(pin==0 || pin==4) return false;
+#endif
+    for(int p:SAFE_PINS) if(p==pin) return true;
+    return false;
+}
+struct Output {
+    int pin=-1;
+    String id;
+    bool activeLow=false;
+
+};
 struct Settings {
     String name, hostname, ssid, wifiPassword, adminPassword;
     bool adminEnabled = false;
@@ -45,10 +61,14 @@ struct Settings {
     uint16_t searchPort = 25001, elinkPort = 15000;
     size_t targetCount = 0;
     Target targets[MAX_TARGETS];
+    size_t outputCount = 0;
+    Output outputs[MAX_OUTPUTS];
+    String outputToken;
     size_t count = 0;
     Input inputs[MAX_INPUTS];
 
     bool hasELink() const {
+        if(outputCount) return true;
         for(size_t j=0;j<targetCount;j++) if(targets[j].useELink) return true;
         return false;
     }

@@ -34,7 +34,7 @@ def main():
     manifest=json.loads((HERE/"upgrade_manifest.json").read_text())
     # The auto-release workflow may have changed version alone. Keep the higher
     # semantic version to avoid downgrading a newer repo's version string.
-    version=(0,4,0)
+    version=(0,5,0)
     for name,pattern in VERSION_PATTERNS.items():
         path=dest/name
         if path.is_file():
@@ -44,9 +44,19 @@ def main():
 
     changes={}
     conflicts=[]
+    # Json.hpp belonged to E-Link 0.2.x. Wire.hpp replaces its transport
+    # framing in 0.3. Remove it only if it is an unmodified known file.
+    obsolete={"lib/Elektra-ELink/src/Json.hpp"}
     for name,known in manifest.items():
         source=HERE/name
         target=dest/name
+        if name in obsolete:
+            if target.exists():
+                if not target.is_file() or digest(name,target.read_bytes()) not in known:
+                    conflicts.append(name)
+                else:
+                    changes[target]=None
+            continue
         content=source.read_bytes()
         if name in VERSION_PATTERNS:
             content=re.sub(VERSION_PATTERNS[name],lambda m:m.group(1)+version_text+m.group(2),content.decode()).encode()
@@ -87,7 +97,10 @@ def main():
             shutil.copy2(target,saved)
     for target,content in changes.items():
         target.parent.mkdir(parents=True,exist_ok=True)
-        target.write_bytes(content)
+        if content is None:
+            target.unlink()
+        else:
+            target.write_bytes(content)
     print("Backup av endrede originalfiler:",backup)
     print("Oppgradert. Bygg med pio run -e esp32, test, og push med eksisterende workflow.")
 if __name__=="__main__":

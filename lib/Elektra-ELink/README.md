@@ -1,300 +1,348 @@
-# Elektra E-Link 0.2.0
+# Elektra E-Link 0.3.0
 
-Felles C++17-bibliotek for Python, desktop-C++ og ESP32 (Arduino / PlatformIO).
-Ingen sentral server. UDP brukes **kun** til discovery; heartbeat, handshake og
-programmeldinger går over TCP.
+E-Link er et generelt TCP-kommunikasjonsbibliotek med automatisk oppdagelse og tilkobling via ID. Det kan brukes til å kommunisere mellom Python-, desktop-C++- og ESP32-programmer uten faste IP-adresser eller en sentral server.
 
-## Én felles implementasjon
+**Protokollversjon 2 er ikke kompatibel med tidligere E-Link.** Oppdater begge sider. Ingen JSON-fallback er inkludert.
 
-| Mappe | Ansvar |
-|---|---|
-| `src/` | Felles C++-kjerne: discovery, tilkobling, handshake, JSON, heartbeat, gjenoppkobling |
-| `src/Socket.hpp` | Plattformtilpasning for Winsock, POSIX-sockets og ESP32/lwIP |
-| `platforms/desktop/` | Trådsikker desktop-adapter som kaller poll() i en bakgrunnstråd |
-| `bindings/python/` | CPython C-API (kompilert native binding) |
-| `python/elink/` | Tynt Python-grensesnitt: dictionaries, timeout, demo |
-| `examples/esp32/` | Arduino-eksempel som bruker samme C++-kjerne |
-| `examples/desktop/` | Eksempelprogram i ren C++ |
-| `tests/` | Tester av protokoll, TCP, discovery, gjenoppkobling og JSON |
+## Funksjoner
 
-All nettverks- og protokolllogikk ligger i C++. Python-bindingen trenger ikke
-pybind11 eller andre Python-avhengigheter. Legg nye protokollfunksjoner i
-kjernen; utvid bindingen bare hvis det offentlige API-et endres.
+- Binær UDP-broadcast: ID, IP (fra UDP-avsenderen) og TCP-port.
+- Automatisk tilkobling til ønskede ID-er.
+- Direkte, toveis og uinnrammet TCP-strøm etter binær ID-handshake.
+- Native TCP-keepalive og automatisk gjenoppkobling etter brudd.
+- Mottak av tekst, vilkårlige binærdata og filer, der applikasjonen velger format.
+- Begrensede buffere med TCP-flytkontroll i stedet for å droppe bytes.
+- Tilkoblingshendelser og sesjons-ID for å oppdage brudd i en pågående overføring.
 
-## 1. Installer Python-biblioteket på Windows
+TCP er en kontinuerlig bytestrøm. Ett send-kall kan deles over flere mottakskall; flere sendinger kan komme samlet. Det er applikasjonen som bestemmer grenser, metadata, kommandoer, kvitteringer og eventuell kryptering.
 
-Pakk ut prosjektet og åpne mappen med `pyproject.toml`.
+## Installering
 
-Alternativ A: Bygg/installér lokalt med C++17-kompilator. På Windows trenger du
-Microsoft Visual C++ Build Tools med «Desktop development with C++» og et
-Python-miljø som støttes av kompileringsverktøyet.
+Python-pakken heter elektra-elink og importen elink. Installer en native wheel som passer til plattform, arkitektur og CPython-versjon:
+
+```powershell
+python -m pip install .\elektra_elink-0.3.0-cp312-cp312-win_amd64.whl
+```
+
+Alternativt fra repositoryets rot med en C++17-kompilator:
 
 ```powershell
 python -m pip install .
+python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-For utvikling:
+## Hurtigstart i Python
 
-```powershell
-python -m pip install -e .
-```
-
-**Viktig:** Endringer i Python-innpakningen blir synlige direkte i utviklingsmodus,
-men endringer i C++ må kompileres på nytt, for eksempel med
-`python -m pip install -e .` igjen.
-
-Alternativ B: Bygg en wheel med GitHub Actions (anbefalt hvis du ikke vil installere
-C++-kompilator lokalt). Se avsnitt 5. Installer en wheel fra riktig plattform og
-CPython-versjon med `python -m pip install <filnavn.whl>`.
-
-Pakken heter `elektra-elink`, importen heter `elink`. Installer i samme miljø som
-programmet kjøres i. For eksempel kan du bruke Anaconda-interpreterens eksakte sti:
-
-```powershell
-& "C:\Users\noah\anaconda3\python.exe" -m pip install .
-```
-
-Ikke behold en gammel lokal `elink.py` ved siden av programmet som skal importere
-biblioteket; den vil kunne overskygge den installerte pakken.
-
-Bekreft hvilken versjon og native binding som brukes:
-
-```powershell
-python -m pip show elektra-elink
-python -c "import elink._native; print(elink._native.__file__)"
-```
-
-### Bruk fra Python
+Mottaker:
 
 ```python
 from elink import ELink
 
-link = ELink("Noah", search_port=25001)
-link.add_connection("ESP32-01")
-
-try:
-    link.start()
-    while link.running:
-        received = link.receive(timeout=1)
-        if received:
-            sender, data = received
-            print(sender, data)
-finally:
-    link.stop()
+with ELink("EKS-Server", search_port=15001) as node:
+    while node.running:
+        result = node.receive(timeout=1)
+        if result is not None:
+            sender, data = result
+            print(sender, data)  # bytes
+            node.send(sender, b"OK")
 ```
 
-Offentlig API:
+Avsender:
 
-| Metode/egenskap | Effekt |
+```python
+from elink import ELink
+from time import monotonic, sleep
+
+node = ELink("PC-01", search_port=15001, connect_port=15002)
+node.add_connection("EKS-Server")
+
+with node:
+    deadline = monotonic() + 15
+    while node.running and not node.is_connected("EKS-Server"):
+        if monotonic() >= deadline:
+            raise TimeoutError("Fant ikke serveren")
+        sleep(0.05)
+
+    session = node.get_session("EKS-Server")
+    if session is None or not node.send("EKS-Server", b"Hello", session=session):
+        raise RuntimeError("Ikke tilkoblet eller full sendekø")
+
+    # Et virkelig program må samle svaret etter sitt eget format.
+    print(node.receive(timeout=5))
+```
+
+Search port må være lik for enheter som skal oppdage hverandre. Connect port er lokal TCP-lytteport, og må normalt være unik for flere instanser på samme PC. ID må være unik. Det holder at én av partene ønsker en forbindelse; forbindelsen er toveis. UDP-broadcast påvirkes av subnett, brannmur og Wi-Fi-klientisolasjon.
+
+## Python API
+
+```python
+ELink(
+    elinkID,
+    network_broadcast_ip="255.255.255.255",
+    connect_port=15000,
+    search_port=15001,
+    *,
+    broadcast_interval=5,
+    connect_timeout=2,
+    handshake_timeout=5,
+    keepalive_idle=5,
+    keepalive_interval=5,
+    keepalive_count=3,
+    max_connections=64,
+    max_send_bytes=1024 * 1024,
+    max_receive_bytes=4 * 1024 * 1024,
+    max_receive_events=2048,
+)
+```
+
+Tidsverdier i sekunder; keepalive-idle/intervall er positive heltall (1–3600), count 1–100.
+
+| Metode | Retur / effekt |
 |---|---|
-| start() / stop() | Start/stopp native worker og sockets |
-| add_connection(id) | Ønsket automatisk forbindelse |
-| disconnect(id) | Fjern ønsket og lukk forbindelsen (motparten kan koble til igjen) |
-| send(id, dictionary) | Legg JSON i sendekø – True betyr akseptert i køen, ikke leveransebekreftelse |
-| receive(timeout=None) | Returnerer (sender, dictionary) eller None ved timeout/stopp |
-| is_connected(id) | Registrert og handshaket TCP-forbindelse |
-| get_connections() | Kopi av aktive ID-er |
-| get_wanted_connections() | Kopi av ønskede ID-er |
-| elinkID, running | Lesbare egenskaper |
-| dropped_messages, last_error | Kø-overløp og alvorlige oppstarts-/worker-feil |
+| start() | True ved vellykket oppstart; False hvis allerede aktiv; OSError ved normal oppstartsfeil |
+| stop() | Lukker sockets, stopper worker og tømmer mottaks-/sendekøer; ønskede ID-er beholdes |
+| add_connection(id) | Legger til ønsket ID; asynkron tilkobling ved discovery |
+| disconnect(id) | Fjerner ønsket ID og lukker aktive/pågående forbindelser |
+| is_connected(id) | True når TCP og ID-handshake er fullført |
+| get_connections() | Sortert liste med aktive ID-er |
+| get_wanted_connections() | Sortert liste med ønskede ID-er |
+| get_session(id) | Lokal sesjons-ID (heltall), eller None; endres ved ny forbindelse |
+| send(id, data, *, session=None) | Køer alle bytes eller ingen; True betyr lokal køaksept, ikke leveranse |
+| receive(timeout=None) | (sender, bytes) eller None ved timeout/stopp |
+| receive_event(timeout=None) | StreamEvent(kind, sender, session, data) eller None |
+| send_json(id, value, *, session=None) | Valgfri JSON Lines-helper, ikke transportprotokoll |
 
-Samme API som 0.1.0 med én viktig forskjell: send() er ikke-blokkerende køing,
-ikke et direkte Python sendall()-kall. Det er ingen automatisk gjenutsending eller
-leveransegaranti. Native C++-tråden gjør selve nettverksarbeidet.
+Egenskaper: elinkID, running, last_error. Timeout=0 poller uten venting; None venter til data eller stopp. Python har en native bakgrunnstråd.
 
-### Test to enheter
+send godtar bytes, bytearray og memoryview. False betyr ikke tilkoblet, sesjon endret eller full sendebuffer (inkl. hvis data er større enn køgrensen). Ingen delvis aksept. Send i mindre biter ved store filer. True bekrefter ikke levering; vent på egen applikasjonskvittering og ikke stopp instansen umiddelbart etter køing.
 
-På samme LAN, gjerne to forskjellige PC-er:
+### Hendelser
 
-```powershell
-# Terminal/PC A
-python -m elink Noah Lars --connect-port 15000 --search-port 25001
-# Terminal/PC B (bruk en annen TCP-port hvis den kjører på samme PC)
-python -m elink Lars --connect-port 15002 --search-port 25001
+```python
+while node.running:
+    event = node.receive_event(timeout=1)
+    if event is not None:
+        print(event.kind, event.sender, event.session, event.data)
 ```
 
-Søkeporten må være den samme på begge. Port 25001 er brukt i eksemplene fordi
-15001 ga WinError 10013 i brukerens tidligere test. Bibliotekets standardverdi er
-fortsatt 15001, slik at eksisterende installasjoner ikke endres. Velg en ledig
-UDP-port hvis også 25001 er reservert/eksklusivt bundet. Windows-brannmur og
-deling av UDP-porter kan påvirke lokal discovery; to separate maskiner er best.
+kind er connected, data eller disconnected; data er tomme bytes ved livssyklushendelser. Etter gjenoppkobling har forbindelsen en ny lokal session. Bruk send(..., session=...) for å unngå at en ufullstendig overføring fortsetter på en ny forbindelse.
 
-## 2. Bruk fra ren C++ på desktop
+receive og receive_event forbruker samme kø. Velg én metode per instans; receive skipper livssyklushendelser. Bruk receive_event ved filoverføring og andre tilstandsfulle protokoller. En instans som bare sender bør også drenere køen regelmessig. stop tømmer køen uten å levere avslutningshendelser.
 
-Med CMake og C++17-kompilator i prosjektroten:
+### Tekst, bytes og valgfri JSON
 
-```powershell
-cmake -S . -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+```python
+node.send("EKS-Server", "Hei".encode("utf-8"))
+node.send("EKS-Server", b"\x00\xff\r\n")
+node.send_json("EKS-Server", {"command": "spill_sang"})
 ```
 
-CMake bygger `elink_core` og `elink_desktop` som statiske biblioteker, samt
-`elink_cpp_demo`. På Windows med Visual Studio-generatoren ligger eksempelet
-normalt på `build/Release/elink_cpp_demo.exe`.
+send_json serialiserer til UTF-8 JSON etterfulgt av LF. Det er en valgfri konvensjon på applikasjonsnivå. Bruk én JSONLinesDecoder per peer/sesjon:
 
-C++ API:
+```python
+from elink import JSONLinesDecoder
+decoders = {}
+while node.running:
+    event = node.receive_event(timeout=1)
+    if event is None:
+        continue
+    key = (event.sender, event.session)
+    if event.kind == "connected":
+        decoders[key] = JSONLinesDecoder()
+    elif event.kind == "data":
+        for value in decoders[key].feed(event.data):
+            print(value)
+    elif event.kind == "disconnected":
+        decoders.pop(key, None)
+```
+
+Decoderens standardgrense er 1 MiB per linje. Ikke bland JSON Lines og rå filbytes i samme strøm uten å definere en egen protokoll som skiller dem.
+
+### Eksempel: sende en MP3 eller annen fil
+
+Et mulig applikasjonsformat er 8 bytes filstørrelse i big-endian etterfulgt av nøyaktig så mange rå filbytes. Dette er ikke en E-Link-meldingstype, bare et forslag til filprotokoll.
+
+```python
+import os
+import struct
+from time import monotonic, sleep
+
+def queue_file(node, peer, path):
+    session = node.get_session(peer)
+    if session is None:
+        raise ConnectionError("Ikke tilkoblet")
+
+    def queue(data):
+        deadline = monotonic() + 10
+        while not node.send(peer, data, session=session):
+            if node.get_session(peer) != session:
+                raise ConnectionError("TCP-sesjonen ble brutt")
+            if monotonic() >= deadline:
+                raise TimeoutError("Sendekøen er full")
+            sleep(0.01)
+
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        queue(struct.pack(">Q", size))
+        remaining = size
+        while remaining:
+            block = f.read(min(4096, remaining))
+            if not block:
+                raise EOFError("Filen endret seg under overføring")
+            queue(block)
+            remaining -= len(block)
+    # Alle bytes er køet, IKKE nødvendigvis levert.
+    # Behold forbindelsen og vent på egen mottakerkvittering.
+    return session
+```
+
+Mottakeren samler først 8 bytes, validerer lengden mot egen filgrense og skriver nøyaktig dette antallet bytes til en midlertidig fil. En mottakschunk kan inneholde både lengdefelt og filbytes. Knytt parserens tilstand til sender og session; ved brudd forkastes ufullstendig fil. Bekreft ferdig verifisert fil med egen kvittering. Ikke la flere tråder sende ulike applikasjonsstrømmer til samme peer uten egen synkronisering eller multiplexing.
+
+## ESP32 / C++
+
+PlatformIO:
+
+```ini
+[env:esp32]
+platform = espressif32@6.10.0
+board = esp32dev
+framework = arduino
+monitor_speed = 115200
+build_unflags = -std=gnu++11
+build_flags = -std=gnu++17
+lib_deps = https://github.com/XxD4rkNoahtorious666xX/ELink-library.git
+```
+
+Fest avhengigheten til en stabil, verifisert tag/commit ved distribusjon. Lokalt kan symlink:// brukes.
 
 ```cpp
-#include "DesktopELink.hpp"
-#include <iostream>
-#include <thread>
-#include <chrono>
+#include <Arduino.h>
+#include <WiFi.h>
+#include <ELink.hpp>
 
-int main() {
-    elink::Config cfg;
-    cfg.id = "Desktop";
-    cfg.search_port = 25001;
-    elink::DesktopELink link(cfg);
-    link.add_connection("ESP32-01");
-    if (!link.start()) {
-        std::cerr << link.last_error() << "\n";
-        return 1;
+elink::Config config(){
+    elink::Config c;
+    c.id = "ESP32-01";
+    c.search_port = 15001;
+    return c;
+}
+elink::ELink elinkNode(config());
+unsigned long lastAttempt = 0;
+
+void setup(){
+    Serial.begin(115200);
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin("YOUR_SSID", "YOUR_PASSWORD");
+    elinkNode.add_connection("EKS-Server");
+    lastAttempt=millis()-5000UL;
+}
+void loop(){
+    if(WiFi.status()!=WL_CONNECTED){
+        if(elinkNode.running()) elinkNode.stop();
+        delay(10);
+        return;
     }
-    while (link.running()) {
-        if (auto message = link.receive()) {
-            std::cout << message->sender << ": " << message->json << "\n";
-            link.send(message->sender, R"({"status":"ok"})");
+    if(!elinkNode.running() && millis()-lastAttempt>=5000UL){
+        lastAttempt=millis();
+        if(!elinkNode.start()) Serial.println(elinkNode.last_error().c_str());
+    }
+    if(elinkNode.running()){
+        elinkNode.poll();
+        while(auto evt=elinkNode.receive_event()){
+            if(evt->kind==elink::EventKind::Data){
+                Serial.write(reinterpret_cast<const uint8_t*>(evt->data.data()),evt->data.size());
+            }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    link.stop();
+    delay(5);
 }
 ```
 
-Native C++ tar imot et JSON-objekt som streng, ikke en Python-dictionary. Bruk
-kompakt JSON på én linje. For eksempel kan ArduinoJson eller annen JSON-kode
-brukes på applikasjonssiden, men kjernen har ingen slike avhengigheter.
+Start etter nettverkstilkobling; kall poll ca. hvert 5–20 ms. C++-kjernen har én eier/task, og må synkroniseres ved bruk fra flere tasks.
 
-## 3. ESP32 / PlatformIO
+C++ API, namespace elink, header ELink.hpp:
 
-1. Åpne mappen `examples/esp32/` i VS Code med PlatformIO.
-2. Sett SSID og passord i `src/main.cpp` (kun lokalt, ikke commit passord).
-3. Juster ID, søkeport og ønsket forbindelse etter behov.
-4. Kjør:
+- Config har id, broadcast_ip, connect_port, search_port, broadcast_ms, connect_timeout_ms, handshake_timeout_ms, keepalive_idle (sekunder), keepalive_interval (sekunder), keepalive_count, samt køgrenser.
+- ELink(Config): konstruktør.
+- bool start(), void stop(), void poll(), bool running() const, const std::string& id() const, const std::string& last_error() const.
+- bool add_connection(id), bool disconnect(id), bool is_connected(id) const; get_connections(), get_wanted_connections() returnerer std::vector<std::string>.
+- std::optional<uint64_t> get_session(id): lokal identifikator for aktiv forbindelse.
+- bool send(id, std::string_view data, uint64_t session=0): session=0 betyr ingen sesjonskontroll.
+- std::optional<Message> receive(): sender, data (std::string med vilkårlige bytes), session.
+- std::optional<Event> receive_event(): kind, sender, session, data.
+
+```cpp
+const char payload[] = {0, 'A', 0, 'B'};
+elinkNode.send("EKS-Server", std::string_view(payload, sizeof(payload)));
+```
+
+DesktopELink.hpp er den trådsikre desktop-adapteren, med samme transportmetoder, men uten offentlig poll eller id. CMake-targets: elink_core og elink_desktop.
+
+| Standardgrenser | Desktop | ESP32 |
+|---|---:|---:|
+| Aktive + pågående TCP-sockets | 64 | 4 |
+| Sendekø per peer | 1 MiB | 16 KiB |
+| Mottakskø, samlet data | 4 MiB | 24 KiB |
+| Mottakshendelser inkl. reserverte avslutninger | 2048 | 128 |
+| Maks. størrelse på intern socket-lesing | 16 KiB | 4 KiB |
+
+Dette er buffere, ikke filstørrelsesgrenser. Når mottakskøen er full, pauses socket-lesing slik at TCP-flytkontroll gir mottrykk. Ingen rå bytes droppes på grunn av bibliotekets fulle mottakskø. Ved nettverksbrudd kan ikke-leverte bytes likevel gå tapt. Brudd kan observeres først når lesing gjenopptas dersom køen er full. Nye forbindelser kan vente til det er plass til livssyklushendelser.
+
+## Protokollversjon 2
+
+UDP-discovery, nøyaktig 10+N bytes:
+
+| Offset | Lengde | Felt |
+|---:|---:|---|
+| 0 | 4 | ASCII ELNK |
+| 4 | 1 | Versjon = 2 |
+| 5 | 1 | Type = 1, discovery |
+| 6 | 2 | ID-lengde N, big-endian |
+| 8 | 2 | TCP-port, big-endian |
+| 10 | N | UTF-8-ID |
+
+TCP-handshake, én gang fra begge sider:
+
+| Offset | Lengde | Felt |
+|---:|---:|---|
+| 0 | 4 | ASCII ELNK |
+| 4 | 1 | Versjon = 2 |
+| 5 | 1 | Type = 2, handshake |
+| 6 | 2 | ID-lengde N, big-endian |
+| 8 | N | UTF-8-ID |
+| 8+N | Vilkårlig | Rå applikasjonsbytes |
+
+ID må være gyldig UTF-8, maks. 128 Unicode-skalarer og 512 byte, uten NUL og ikke bare ASCII-mellomrom/kontrolltegn. Ved utgående tilkobling sjekkes at motparten har ønsket ID. Inngående ID-er kan aksepteres selv om de ikke er ønsket. Ved samtidig duplikattilkobling fra samme IP foretrekkes forbindelsen initiert av leksikografisk mindre ID. ID-er skal være unike.
+
+Etter handshake finnes ingen transport-frame, JSON-envelope, escape-regel eller linjeskiftkrav. OS/lwIP sender native TCP-keepalive-prober uten at de blir del av applikasjonsstrømmen. Justering av individuelle keepalive-parametere er best effort: eksakte tidsgrenser og antall prober avhenger av OS/lwIP. Det er ikke en garanti for at motpartens applikasjon svarer. Applikasjonsheartbeat og kvitteringer tilhører brukerprogrammet.
+
+## Sikkerhet
+
+Ingen innebygd autentisering eller kryptering. ID er ikke identitetsbevis. Bruk betrodd avgrenset lokalnett, ikke eksponer portene mot internett. Valider applikasjonsdata, størrelser og kommandoer. Kritisk styring må ha uavhengige sikkerhetsmekanismer.
+
+## Bygg og test
 
 ```powershell
+python -m pip install .
+python -m unittest discover -s tests -v
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+cd tests/esp32
 pio run
-pio run -t upload
-pio device monitor
 ```
 
-Eksempelet bruker `esp32dev`, Arduino og espressif32 6.10.0, med C++17.
-`lib_deps = symlink://../..` peker på bibliotekets rot to nivåer over
-eksempelprosjektet. Det kopieres dermed ikke en ny kjerne for firmware.
-Hvis PlatformIO ikke finner den relative stien, bruk en absolutt
-`symlink://C:/.../Elektra-ELink` i det lokale prosjektet.
+ESP32-testen er kun kompilering/linking, ikke produksjonsfirmware.
 
-For å integrere i E-Link-firmware kan du bruke samme lokale library dependency
-og `#include <ELink.hpp>`. Start etter tilkobling til Wi-Fi og kall
-`link.poll()` ofte – cirka hvert 5–20 ms. Kjernen er ikke trådsikker alene;
-kall metodene fra samme Arduino-loop/FreeRTOS-task, eller beskytt alle kall
-med samme lås. Desktop-adapteren bruker en lås og egen tråd. Den skal ikke
-kompileres på ESP32.
+## Oppdatering fra 0.2.x
 
-ESP32-eksempelet håndterer Wi-Fi-tap ved å stoppe sockets og starte på nytt etter
-gjenoppkobling. De ønskede enhetene beholdes når stop() kalles.
+1. Bytt kildekode, bygg nye wheels og firmware, og installer på alle enheter.
+2. Python send(id, dict) erstattes av send(id, bytes) eller send_json. receive returnerer bytes, ikke dict.
+3. C++ Message.json er erstattet av Message.data (binær std::string).
+4. Tidligere heartbeat_interval/heartbeat_timeout og heartbeat_ms/heartbeat_timeout_ms erstattes av native keepalive-innstillinger. dropped_messages er fjernet.
+5. Slett gamle src/Json.hpp og tests/test_json.cpp i repositoryet etter utpakking. De brukes ikke i ny versjon; Wire.hpp og test_wire.cpp erstatter dem.
+6. Behold eksisterende .github/workflows og automatisk publisering. Kildepakken overskriver ikke workflowene. ESP32-jobben skal bygge tests/esp32; CMake skal kjøre ctest. Det eksisterende Windows-testfilteret test_tcp_heartbeat_without_any_udp_broadcast finnes fortsatt, men testen sjekker nå en rå TCP-forbindelse uten discovery eller innskutte heartbeat-bytes.
+7. Pakkeversjon 0.3.0 er satt i pyproject.toml, library.json, library.properties og CMakeLists.txt. Publiser i tråd med din eksisterende release-pipeline.
 
-ESP32-konfigurasjonen bruker som standard maks fire sockets/forbindelser
-(inkludert pågående handshake), 8 KiB JSON-rammer, mottakskø på 32 meldinger og
-24 KiB total nyttelast i køen. Dette reduserer minnebruk. Desktop tillater
-64 forbindelser, 64 KiB rammer og 1000 meldinger / 4 MiB samlet nyttelast.
-Begge plattformer har en begrenset sendekø per socket. Bruk små meldinger til ESP32.
-JSON-dybden er også begrenset, særlig på ESP32. Øk grenser bare etter minnetesting
-på fysisk maskinvare.
-
-## 4. Nettverksprotokoll (versjon 1)
-
-Kompatibel med den tidligere rene Python-implementasjonen.
-
-### Discovery (UDP-datagram, UTF-8, ingen newline nødvendig)
-
-```json
-{"protocol":"ELink","version":1,"type":"discovery","id":"ESP32-01","port":15000}
-```
-
-TCP-porten kommer fra payload. Avsender-IP kommer fra recvfrom.
-Enheter etablerer TCP hvis ID-en er ønsket og ikke allerede tilkoblet/pending.
-Ingen UDP-discovery eller UDP-timeout påvirker en aktiv TCP-forbindelse.
-
-### TCP (UTF-8 JSON, én melding per LF 0x0A)
-
-Begge sider sender sin ID, leser motpartens ID og registrerer forbindelsen:
-
-```json
-{"protocol":"ELink","version":1,"type":"handshake","id":"Noah"}
-```
-
-Programmelding:
-
-```json
-{"protocol":"ELink","version":1,"type":"message","data":{"pin":23,"command":"on"}}
-```
-
-Heartbeat med matchende nonce:
-
-```json
-{"protocol":"ELink","version":1,"type":"ping","nonce":1}
-{"protocol":"ELink","version":1,"type":"pong","nonce":1}
-```
-
-Begge sider sender ping uavhengig. Standard er ping etter 5 sekunder og
-timeout 15 sekunder etter ubesvart ping. Forbindelsen kan ta inntil omtrent 20
-sekunder å erklære brutt. Duplicerte forbindelser konvergerer til den initiert
-av ID-en som kommer først i UTF-8 leksikografisk rekkefølge. ID-er må være unike.
-TCP-fragmentering, flere meldinger i én nettverkspakke og ufullstendige frames
-håndteres med buffer. Ugyldige protokollmeldinger avvises.
-
-Når TCP brytes, slettes forbindelsen. Ved neste discovery forsøker enhetene
-automatisk ny forbindelse hvis ID-en fortsatt er ønsket.
-
-### Konfigurasjon
-
-Python-argumentene forblir i sekunder:
-`broadcast_interval`, `heartbeat_interval`, `heartbeat_timeout`,
-`connect_timeout`, `handshake_timeout`. C++ Config bruker millisekunder med
-navnene `broadcast_ms`, `heartbeat_ms`, `heartbeat_timeout_ms`,
-`connect_timeout_ms`, `handshake_timeout_ms`.
-
-## 5. GitHub – automatisk bygging (ingen release kreves)
-
-Legg hele prosjektet i ett GitHub-repository, inkludert den skjulte
-`.github/workflows/build.yml`. På push til main eller manuell kjøring
-(«Actions → Build E-Link → Run workflow») bygges:
-
-- Windows- og Linux-wheels til CPython 3.9–3.13 (se hvert artifacts navn).
-- C++-biblioteker/tester på Windows, Linux og macOS.
-- ESP32-eksempel med PlatformIO (firmware.bin).
-
-Workflowen publiserer ingenting på PyPI og lager ingen releases. Last ned
-artifacts fra den relevante Actions-kjøringen. Velg for eksempel
-`elink-Windows-py3.12` for 64-bit CPython 3.12 og pakk ut wheel-filen.
-Sjekk Python-versjon med `python --version`. Linux-wheels fra Ubuntu er ikke
-manylinux-pakker og er primært ment for kompatible Linux-miljøer.
-En wheel med `cp312` fungerer ikke for eksempel med CPython 3.13.
-
-Du kan alternativt bygge lokalt med `build_wheel.bat` eller:
-
-```powershell
-python -m pip wheel --no-deps . --wheel-dir dist
-```
-
-Pakkeversjonen er 0.2.0. Protokollversjonen er fortsatt 1.
-Ved en ny pakkeversjon oppdaterer du versjonen i pyproject.toml, CMakeLists.txt,
-library.json og library.properties. Det er ikke nødvendig å øke versjon for hver
-kildekodeendring under utvikling; wheel-distribusjon må derimot bygges på nytt.
-
-## 6. Teststatus og begrensninger
-
-- Linux + CPython 3.12: native extension bygget og installert i separat venv.
-  De seks integrasjonstestene fra 0.1.0 bestod også mot den nye C++-kjernen.
-- C++ JSON-parser og desktop-demo er kompilert med GCC 14. JSON-testene bestod; den separate C++-demoen utvekslet meldinger i begge retninger med installert Python-binding.
-- Kompatibilitet med tidligere Python 0.1.0 testet med både gammel og ny side som
-  initiator. Innkommende og utgående meldinger + heartbeat fungerte.
-- Windows, macOS og faktisk ESP32 er ikke bygget eller kjørt i dette miljøet.
-  GitHub Actions-oppsettet er levert for å verifisere disse byggene.
-- Det er ingen autentisering eller kryptering. Bruk kun betrodde lokalnett.
-  En ID i en handshake er ikke identitetsbevis; ikke eksponer portene mot internett.
-- Meldinger kan forsvinne ved avbrutt TCP. Ved full mottakskø droppes nye meldinger
-  og dropped_messages øker. Ved full sendekø returnerer send() False.
-- UDP broadcast begrenses av subnett, Wi-Fi-klientisolasjon og brannmur.
+Kildepakken tar utgangspunkt i tilgjengelig 0.2.0-kjerne, med ny transport. Eventuelle andre lokale endringer i 0.2.1 må flettes inn ved behov. GitHub-repositoryet er ikke endret direkte.

@@ -4,6 +4,7 @@
 // is used by the test harness (no actual lights or sound).
 #include <ELink.hpp>
 #include "elink_request.h"
+#include "elink_stream.h"
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -27,23 +28,28 @@ int main(int argc,char** argv){
         link.poll();std::this_thread::sleep_for(milliseconds(10));
     }
     assert(link.is_connected("EKS-Server"));
+    ELinkReplyStream stream;
+    stream.reset(*link.get_session("EKS-Server"));
     auto request=[&](const char* id,const String& token,bool expected){
         String payload;
         assert(makeELinkRequest(R"(["qlc_input",["/button1",255]])",id,token,payload));
-        assert(link.send("EKS-Server",payload.c_str()));
+        assert(link.send("EKS-Server",payload.c_str(),stream.session()));
         deadline=steady_clock::now()+seconds(4);
         while(steady_clock::now()<deadline) {
             link.poll();
+            bool matched=false;
             if(auto response=link.receive()){
-                String requestId,detail;bool success=false;
-                if(response->sender=="EKS-Server" &&
-                   parseELinkReply(response->json.c_str(),requestId,success,detail) &&
-                   requestId==id) {
-                    std::cout<<id<<": "<<detail<<'\n';
-                    assert(success==expected);
-                    return;
-                }
+                if(response->sender=="EKS-Server")
+                    stream.feed(response->session,response->data,[&](const char* line){
+                        String requestId,detail;bool success=false;
+                        if(parseELinkReply(line,requestId,success,detail) && requestId==id) {
+                            std::cout<<id<<": "<<detail<<'\n';
+                            assert(success==expected);
+                            matched=true;
+                        }
+                    });
             }
+            if(matched) return;
             std::this_thread::sleep_for(milliseconds(10));
         }
         assert(false && "No matching response");

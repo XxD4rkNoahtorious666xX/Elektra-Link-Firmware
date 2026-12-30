@@ -27,7 +27,7 @@ def create_full(target, source, env):
         cmd.extend([hex(addr), str(file)])
     subprocess.run(cmd, check=True)
     info = {
-        "schema": 1, "name": "E-Link", "version": "0.4.0",
+        "schema": 1, "name": "E-Link", "version": "0.6.3",
         "target": env.subst("$PIOENV"), "chip": board.get("build.mcu"),
         "board": env.GetProjectOption("board"), "flash_size": board.get("upload.flash_size"),
         "install": {"file": out.name, "address": "0x0", "size": out.stat().st_size,

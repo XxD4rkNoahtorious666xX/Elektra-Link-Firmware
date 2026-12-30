@@ -2,6 +2,7 @@
 // harness runs two ECS adapters with different tokens and simulated dispatch.
 #include <ELink.hpp>
 #include "elink_request.h"
+#include "elink_stream.h"
 #include "target_router.h"
 #include <chrono>
 #include <iostream>
@@ -24,6 +25,8 @@ int main(int argc,char** argv){
         link.poll();std::this_thread::sleep_for(milliseconds(10));
     }
     assert(link.is_connected("Sound")&&link.is_connected("Bar"));
+    ELinkReplyStream streams[3];
+    for(size_t j=0;j<3;j++)if(auto session=link.get_session(peers[j])) streams[j].reset(*session);
     const TargetMask all=targetBit(0)|targetBit(1)|targetBit(2);
     auto send=[&](TargetMask mask,const char* phase,bool down){
         return routeTargets(3,mask,[&](size_t j){
@@ -31,7 +34,7 @@ int main(int argc,char** argv){
                 R"(["spill_sang",["test",false,0.5,false,"",""]])";
             String payload,id=String(phase)+"-"+std::to_string(j);
             assert(makeELinkRequest(command,id.c_str(),tokens[j],payload));
-            return link.send(peers[j],payload.c_str());
+            return link.send(peers[j],payload.c_str(),streams[j].session());
         });
     };
     auto await=[&](TargetMask expected,const char* phase){
@@ -39,13 +42,14 @@ int main(int argc,char** argv){
         while(received!=expected && steady_clock::now()<end){
             link.poll();
             if(auto reply=link.receive()){
-                String id,detail;bool success=false;
-                if(parseELinkReply(reply->json.c_str(),id,success,detail)){
-                    for(size_t j=0;j<3;j++)if(reply->sender==peers[j] &&
-                        id==String(phase)+"-"+std::to_string(j)){
-                        assert(success);received|=targetBit(j);
-                    }
-                }
+                for(size_t j=0;j<3;j++)if(reply->sender==peers[j])
+                    streams[j].feed(reply->session,reply->data,[&](const char* line){
+                        String id,detail;bool success=false;
+                        if(parseELinkReply(line,id,success,detail) &&
+                           id==String(phase)+"-"+std::to_string(j)){
+                            assert(success);received|=targetBit(j);
+                        }
+                    });
             }
             std::this_thread::sleep_for(milliseconds(10));
         }

@@ -24,6 +24,14 @@ static bool intRange(JsonVariantConst v, int low, int high) {
 static bool textValue(JsonVariantConst v, size_t min=0, size_t max=128) {
     String s; return readString(v, s, min, max);
 }
+static bool outputIdValid(const String& s) {
+    if(!s.length() || s.length()>24)return false;
+    for(size_t j=0;j<s.length();j++){
+        char c=s[j];
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return false;
+    }
+    return true;
+}
 bool validCommand(JsonVariantConst v, String& encoded, String& err) {
     encoded = "";
     if (v.isNull()) return true;
@@ -38,8 +46,29 @@ bool validCommand(JsonVariantConst v, String& encoded, String& err) {
             (a[1].as<bool>() && strlen(a[0].as<const char*>())==0))
             return fail(err, "spill_sang: [lydfil, start/stopp, volum 0–1, pause Spotify, scene, broadcast].");
     } else if (f=="spill_sang_fra_kort") {
-        if (a.size()!=2 || !textValue(a[0],1) || !textValue(a[1],1))
-            return fail(err, "spill_sang_fra_kort: [database, kort-ID].");
+        // Canonical [card ID] or [card ID, start]. Migrate former
+        // [database, card ID] settings; the receiver owns its database.
+        if (a.size()==2 && a[0].is<const char*>() && a[1].is<const char*>()) {
+            if (!textValue(a[0],1) || !textValue(a[1],1))
+                return fail(err,"Ugyldig kort-ID.");
+            JsonDocument migrated;
+            JsonArray cmd=migrated.to<JsonArray>();
+            cmd.add("spill_sang_fra_kort");
+            cmd.add<JsonArray>().add(a[1]);
+            if (migrated.overflowed()) return fail(err,"For lite minne.");
+            return validCommand(migrated.as<JsonVariantConst>(),encoded,err);
+        }
+        String cardId;
+        if ((a.size()!=1 && a.size()!=2) || !readString(a[0],cardId,1,128) ||
+            (a.size()==2 && !a[1].is<bool>()))
+            return fail(err,"spill_sang_fra_kort: [kort-ID] eller [kort-ID, start/stopp].");
+        bool nonspace=false;
+        for(size_t j=0;j<cardId.length();j++) if(uint8_t(cardId[j])>32) nonspace=true;
+        if(!nonspace) return fail(err,"Kort-ID kan ikke være tom.");
+    } else if (f=="set_output") {
+        String id;
+        if(a.size()!=2 || !readString(a[0],id,1,24) || !outputIdValid(id) || !a[1].is<bool>())
+            return fail(err,"set_output: [utgangs-ID, true/false]. ID: A-Z, a-z, 0-9, - eller _.");
     } else if (f=="qlc_input") {
         if (a.size()!=2 || !textValue(a[0],1) || !intRange(a[1],0,255))
             return fail(err, "qlc_input: [OSC-adresse, heltall 0–255].");
@@ -85,6 +114,11 @@ void defaultTarget(Settings& s) {
     s.targets[0].name="Standardmål";
 }
 bool transportChanged(const Settings& a, const Settings& b) {
+    if(a.outputCount!=b.outputCount || a.outputToken!=b.outputToken)return true;
+    for(size_t j=0;j<a.outputCount;j++) {
+        const Output& x=a.outputs[j];const Output& y=b.outputs[j];
+        if(x.id!=y.id || x.pin!=y.pin || x.activeLow!=y.activeLow)return true;
+    }
     if(a.elinkId!=b.elinkId || a.searchPort!=b.searchPort ||
        a.elinkPort!=b.elinkPort || a.targetCount!=b.targetCount) return true;
     for(size_t j=0;j<a.targetCount;j++) {
@@ -219,14 +253,15 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
         if (!validCommand(e["press"],i.press,err) || !validCommand(e["longPress"],i.longPress,err)) return false;
         i.release="";
         if (i.mode==ButtonMode::Momentary) {
-            // Only spill_sang has the start/stopp boolean. Derive the stop
-            // from the exact same parameters; never trust a second payload.
-            JsonVariantConst press=e["press"];
-            if (!i.press.length() || press[0].as<String>()!="spill_sang" ||
-                !press[1][1].as<bool>())
-                return fail(err,"Momentanknapp krever spill_sang med start=true.");
+            // Both audio and card-ID commands have an explicit start flag
+            // in momentary mode. Stop is derived from the validated payload.
             JsonDocument stop;
-            if (deserializeJson(stop,i.press)) return fail(err,"Ugyldig momentankommando.");
+            if (!i.press.length() || deserializeJson(stop,i.press))
+                return fail(err,"Ugyldig momentankommando.");
+            const String function=stop[0].as<String>();
+            if ((function!="spill_sang" && function!="spill_sang_fra_kort" && function!="set_output") ||
+                !stop[1][1].is<bool>() || !stop[1][1].as<bool>())
+                return fail(err,"Momentanknapp krever lyd, kort-ID eller utgang med start=true.");
             stop[1][1]=false;
             if (!validCommand(stop.as<JsonVariantConst>(),i.release,err)) return false;
             i.longPress="";
@@ -246,7 +281,35 @@ bool parseSettings(JsonVariantConst v, Settings& s, String& err) {
                 i.targets|=targetBit(index);
             }
         }
+        for(const String* command:{&i.press,&i.longPress}) {
+            if(!command->length()) continue;
+            JsonDocument parsed;
+            if(!deserializeJson(parsed,*command) && parsed[0]=="set_output") {
+                for(size_t k=0;k<s.targetCount;k++) if((i.targets&targetBit(k)) && !s.targets[k].useELink)
+                    return fail(err,"Utgangskommandoer krever E-Link-mål, ikke vanlig TCP.");
+            }
+        }
         ++s.count;
+    }
+    // Older configurations have no outputs and migrate without changes to inputs.
+    s.outputCount=0;
+    if(!validToken(v["outputToken"],s.outputToken))
+        return fail(err,"Mottakstoken må være tomt eller 16-128 byte.");
+    if(!v["outputs"].isNull() && (!v["outputs"].is<JsonArrayConst>() || v["outputs"].size()>MAX_OUTPUTS))
+        return fail(err,"Maks 8 utganger.");
+    for(JsonVariantConst item:v["outputs"].as<JsonArrayConst>()) {
+        Output& o=s.outputs[s.outputCount];o=Output{};
+        if(!item.is<JsonObjectConst>() || !intRange(item["pin"],0,48) ||
+           !readString(item["id"],o.id,1,24) || !outputIdValid(o.id) || !item["activeLow"].is<bool>())
+            return fail(err,"Ugyldig utgang: ID, GPIO eller polaritet.");
+        o.pin=item["pin"].as<int>();o.activeLow=item["activeLow"].as<bool>();
+        if(!safeOutputPin(o.pin)) return fail(err,"GPIO kan ikke brukes som utgang.");
+        for(size_t j=0;j<s.count;j++) if(s.inputs[j].pin==o.pin) return fail(err,"GPIO brukes allerede som inngang.");
+        for(size_t j=0;j<s.outputCount;j++) if(s.outputs[j].pin==o.pin || s.outputs[j].id==o.id)
+            return fail(err,"Utgangs-ID og GPIO må være unike.");
+        // v0.6.0 source lists are intentionally ignored. The existing
+        // receiver token remains the sole command-level access check.
+        ++s.outputCount;
     }
     return true;
 }
@@ -259,6 +322,14 @@ static void putCommand(JsonObject o, const char* key, const String& text) {
 void encodeSettings(const Settings& s, JsonDocument& d, bool secrets) {
     d.clear(); d["schema"]=2; d["name"]=s.name; d["hostname"]=s.hostname;
     d["ssid"]=s.ssid; d["adminEnabled"]=s.adminEnabled;
+    if(secrets)d["outputToken"]=s.outputToken;
+    else d["hasOutputToken"]=s.outputToken.length()>0;
+    JsonArray outputs=d["outputs"].to<JsonArray>();
+    for(size_t j=0;j<s.outputCount;j++) {
+        const Output& o=s.outputs[j];
+        JsonObject item=outputs.add<JsonObject>();
+        item["id"]=o.id;item["pin"]=o.pin;item["activeLow"]=o.activeLow;
+    }
     d["elinkId"]=s.elinkId; d["searchPort"]=s.searchPort; d["elinkPort"]=s.elinkPort;
     if(secrets) {d["wifiPassword"]=s.wifiPassword; d["adminPassword"]=s.adminPassword;}
     else {d["hasWifiPassword"]=s.wifiPassword.length()>0; d["hasAdminPassword"]=s.adminPassword.length()>0;}
