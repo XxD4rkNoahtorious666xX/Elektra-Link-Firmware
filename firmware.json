@@ -5,51 +5,51 @@
         {
             "id": "elink",
             "name": "E-Link",
-            "version": "0.6.3",
+            "version": "0.8.0",
             "chip": "esp32",
-            "tag": "v0.6.3",
+            "tag": "v0.8.0",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-full.bin",
                     "offset": "0x0",
-                    "sha256": "127dc350336ecd2c4f3c02df2d404f2f0cdefa28cfa18eb8ce1845ad27a49a67",
-                    "size": 1010432
+                    "sha256": "67ea33c78a30e0e823ad1844d40e7e9fb9b7df9cf67f98d3dd465644e2934855",
+                    "size": 1040992
                 }
             ]
         },
         {
             "id": "elink-esp32-s3",
             "name": "E-Link",
-            "version": "0.6.3",
+            "version": "0.8.0",
             "chip": "esp32s3",
-            "tag": "v0.6.3",
+            "tag": "v0.8.0",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-s3-full.bin",
                     "offset": "0x0",
-                    "sha256": "fe1334adf4b6230c2d6690469daff174a3ceb1b895d720b20629e8bb8a4f3643",
-                    "size": 962032
+                    "sha256": "076c6b17be683a03a92f3a2555e64b3896b4a16ea081314c18936aa83918eda8",
+                    "size": 980864
                 }
             ]
         },
         {
             "id": "elink-esp32-c3",
             "name": "E-Link",
-            "version": "0.6.3",
+            "version": "0.8.0",
             "chip": "esp32c3",
-            "tag": "v0.6.3",
+            "tag": "v0.8.0",
             "baud": 460800,
             "enabled": true,
             "files": [
                 {
                     "asset": "elink-esp32-c3-full.bin",
                     "offset": "0x0",
-                    "sha256": "ed82ea26a67f06ad3c935dcbfbae51a696b896589709eb7fb4d0726c3b2d2d56",
-                    "size": 1030240
+                    "sha256": "beb120c5bcfa0b616002f1bf888fad5fedeef7ee6d6e119f7f5410ab64fe89af",
+                    "size": 1051104
                 }
             ]
         }
